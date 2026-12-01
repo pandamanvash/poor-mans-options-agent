@@ -293,7 +293,10 @@ class ExecutionWorker:
         """
         gtc_cancelled = False
         if trade.gtc_order_id:
-            gtc_cancelled = self.rh.cancel_order(trade.gtc_order_id)
+            if hasattr(self.rh, "cancel_live_order_by_uuid"):
+                gtc_cancelled = self.rh.cancel_live_order_by_uuid(trade.gtc_order_id)
+            if trade.gtc_order_id in self.rh.orders or not gtc_cancelled:
+                gtc_cancelled = self.rh.cancel_order(trade.gtc_order_id)
             if not gtc_cancelled:
                 raise RuntimeError(
                     f"Cancel-First Lock failed: could not cancel GTC order {trade.gtc_order_id}"
@@ -316,7 +319,13 @@ class ExecutionWorker:
             order_type=order_type,
             limit_price=limit_debit,
             contracts=trade.contracts,
-            metadata={"exit_reason": exit_reason, "gtc_cancelled_first": True},
+            metadata={
+                "exit_reason": exit_reason,
+                "gtc_cancelled_first": True,
+                "expiration_date": trade.expiration_date,
+                "short_strike": trade.short_strike,
+                "long_strike": trade.long_strike,
+            },
         )
 
         for step in range(chase_steps_required):

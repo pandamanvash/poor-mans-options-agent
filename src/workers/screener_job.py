@@ -321,14 +321,14 @@ class ScreenerJob:
             return None
 
         # Pre-trade natural-credit & single-leg spread viability check (prevents unfillable illiquid chains)
-        leg_spread_cap = 0.55 if panic_regime else 0.45
+        leg_spread_cap = 1.00 if panic_regime else 0.85
         if (
             candidate.short_leg.bid_ask_spread > leg_spread_cap
             or candidate.long_leg.bid_ask_spread > leg_spread_cap
         ):
             return None
         natural_credit = round(candidate.short_leg.bid - candidate.long_leg.ask, 2)
-        if natural_credit < round(candidate.spread_width * 0.25, 2):
+        if natural_credit < round(candidate.spread_width * 0.15, 2):
             return None
 
         try:

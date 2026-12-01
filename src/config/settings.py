@@ -68,7 +68,7 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("GEMINI_API_KEY", "")
     )
     gemini_model: str = Field(
-        default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+        default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     )
     risk_thresholds_path: Path = Field(
         default=Path("config/risk_thresholds.json"),

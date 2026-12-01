@@ -483,6 +483,59 @@ class TestLiveChainAndWalker(unittest.TestCase):
         self.assertEqual(res_bad["action"], "HOLD")
         self.assertIsNone(res_bad["recommended_credit"])
 
+    def test_sync_live_alpaca_positions_hydrates_spreads_for_monitor(self) -> None:
+        from src.db.session import LightweightSession
+        from src.mcp_clients.unusual_whales import UnusualWhalesClient
+        from src.notifications.notifier import Notifier
+        from src.workers.scheduled_paper_check import _sync_live_alpaca_positions_to_session
+
+        session = LightweightSession()
+        fake_alpaca = MagicMock()
+        fake_alpaca._has_live_credentials.return_value = False
+        fake_alpaca.fetch_option_snapshots.return_value = {
+            "NVDA261231C00155000": {"greeks": {"delta": 0.44}},
+            "AMZN261231P00230000": {"greeks": {"delta": -0.18}},
+        }
+        tv = TradingViewClient(
+            structures={
+                "AMZN": TechnicalStructure("AMZN", 260.0, 250.0, 240.0, 55.0, 10.0, 245.0, 275.0, 260.0),
+                "NVDA": TechnicalStructure("NVDA", 154.0, 150.0, 140.0, 62.0, 8.0, 140.0, 153.0, 154.0),
+            }
+        )
+        uw = UnusualWhalesClient()
+        notifier = Notifier(webhook_url="")
+        live_positions = [
+            {"symbol": "NVDA261231C00155000", "qty": "-2", "avg_entry_price": "8.55", "current_price": "11.35", "unrealized_pl": "-560"},
+            {"symbol": "NVDA261231C00160000", "qty": "2", "avg_entry_price": "6.85", "current_price": "8.65", "unrealized_pl": "360"},
+            {"symbol": "AMZN261231P00230000", "qty": "-2", "avg_entry_price": "8.05", "current_price": "2.40", "unrealized_pl": "1130"},
+            {"symbol": "AMZN261231P00225000", "qty": "2", "avg_entry_price": "6.80", "current_price": "1.67", "unrealized_pl": "-1026"},
+        ]
+        open_orders = [
+            {
+                "id": "gtc-amzn-1",
+                "legs": [
+                    {"symbol": "AMZN261231P00230000", "position_intent": "buy_to_close"},
+                    {"symbol": "AMZN261231P00225000", "position_intent": "sell_to_close"},
+                ],
+            }
+        ]
+        hydrated = _sync_live_alpaca_positions_to_session(
+            session=session,
+            alpaca_client=fake_alpaca,
+            tv_client=tv,
+            uw_client=uw,
+            live_positions=live_positions,
+            open_orders=open_orders,
+            notifier=notifier,
+        )
+        self.assertEqual(len(hydrated), 2)
+        by_ticker = {t.ticker: t for t in hydrated}
+        self.assertEqual(by_ticker["NVDA"].strategy, "BEAR_CALL_SPREAD")
+        self.assertAlmostEqual(by_ticker["NVDA"].entry_credit, 1.70, places=2)
+        self.assertAlmostEqual(by_ticker["NVDA"].current_mark, 2.70, places=2)
+        self.assertAlmostEqual(by_ticker["NVDA"].short_delta, 0.44, places=2)
+        self.assertEqual(by_ticker["AMZN"].gtc_order_id, "gtc-amzn-1")
+
 
 if __name__ == "__main__":
     unittest.main()

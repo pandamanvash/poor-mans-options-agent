@@ -226,6 +226,43 @@ class AlpacaPaperClient:
             logger.warning("Alpaca /v2/orders fetch warning: %s", exc)
             return []
 
+    def fetch_option_snapshots(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Fetch live option snapshots (latestQuote + greeks) from Alpaca Market Data API."""
+        if not self._has_live_credentials() or not symbols:
+            return {}
+        snaps: dict[str, dict[str, Any]] = {}
+        clean_syms = [str(s).upper() for s in symbols if s]
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                for i in range(0, len(clean_syms), 50):
+                    chunk = clean_syms[i : i + 50]
+                    resp = client.get(
+                        "https://data.alpaca.markets/v1beta1/options/snapshots",
+                        headers=self._headers(),
+                        params={"symbols": ",".join(chunk)},
+                    )
+                    if resp.status_code == 200:
+                        snaps.update(resp.json().get("snapshots") or {})
+        except Exception as exc:
+            logger.warning("Alpaca option snapshots fetch warning: %s", exc)
+        return snaps
+
+    def cancel_live_order_by_uuid(self, raw_uuid: str) -> bool:
+        """Cancel a live open order directly on Alpaca by UUID (Cancel-First Lock)."""
+        uid = _extract_alpaca_uuid(raw_uuid)
+        if not self._has_live_credentials() or not uid:
+            return True
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.delete(
+                    f"{self.base_url}/v2/orders/{uid}",
+                    headers=self._headers(),
+                )
+                return resp.status_code in (200, 204, 404, 422)
+        except Exception as exc:
+            logger.warning("Alpaca DELETE /v2/orders/%s note: %s", uid, exc)
+            return False
+
     def refresh_live_option_quotes(self) -> int:
         """
         Cloud-native Alpaca Options Market Data refresh (no local computer needed):
@@ -312,8 +349,8 @@ class AlpacaPaperClient:
         target_delta_max: float = 0.30,
         panic_regime: bool = False,
         reference_date: date | None = None,
-        max_single_leg_spread: float = 0.45,
-        min_natural_credit_ratio: float = 0.25,
+        max_single_leg_spread: float = 0.85,
+        min_natural_credit_ratio: float = 0.15,
     ) -> dict[str, SpreadCandidateQuote]:
         """
         Dynamic Cloud-Native Option Chain Scanner:

@@ -116,14 +116,15 @@ def main() -> dict[str, Any]:
         if live_book["spread_labels"]
         else "None"
     )
-    Notifier().send_alert(
+    Notifier().send_file_attachment(
         title=f"Friday ML Backtest & Calibration ({now_date})",
         message=(
             f"Alpaca Equity: ${alpaca_client.total_value:,.2f} | "
             f"Promoted Policy: {ml_result['best_policy']} | "
             f"Grade: {journal_summary['overall_rating_grade']} ({journal_summary['overall_performance_score']}/100)\n"
-            f"Report saved: `{dated_md.as_posix()}`"
+            f"Full Markdown report attached (`{dated_md.name}`)."
         ),
+        file_path=dated_md,
         metadata={
             "alpaca_account": alpaca_client.account_number,
             "equity": f"${alpaca_client.total_value:,.2f}",

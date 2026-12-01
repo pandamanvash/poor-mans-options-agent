@@ -175,6 +175,202 @@ def _dispatch_live_order_alerts(
     return dispatched
 
 
+def _sync_live_alpaca_positions_to_session(
+    session: Any,
+    alpaca_client: AlpacaPaperClient,
+    tv_client: TradingViewClient,
+    uw_client: UnusualWhalesClient,
+    live_positions: list[dict[str, Any]],
+    open_orders: list[dict[str, Any]],
+    notifier: Notifier,
+) -> list[Trade]:
+    """
+    Hydrate live open vertical spreads directly from Alpaca (GET /v2/positions) into the
+    worker's DB session so PositionMonitorWorker applies the full v5 risk & exit strategy
+    (stops, ML early cut, delta-velocity shield, 14-DTE gamma shield, 18-DTE roll, and
+    auto-staging missing 50% GTC take-profits) to EVERY live position, even across Render
+    container restarts or trades opened externally.
+    """
+    import re
+    from src.mcp_clients.unusual_whales import ETF_TICKERS, FlowSnapshot
+
+    if not live_positions:
+        return []
+
+    occ_re = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d{8})$")
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for pos in live_positions:
+        sym = str(pos.get("symbol") or "").upper()
+        m = occ_re.match(sym)
+        if not m:
+            continue
+        underlying, yymmdd, cp, strike_raw = m.groups()
+        groups.setdefault((underlying, yymmdd, cp), []).append(
+            {
+                "symbol": sym,
+                "strike": int(strike_raw) / 1000.0,
+                "qty": int(float(pos.get("qty") or 0)),
+                "avg_entry_price": float(pos.get("avg_entry_price") or 0.0),
+                "current_price": float(pos.get("current_price") or 0.0),
+                "unrealized_pl": float(pos.get("unrealized_pl") or 0.0),
+            }
+        )
+
+    # Index resting GTC/closing orders by their leg symbols
+    open_closing_by_legs: dict[frozenset[str], str] = {}
+    for ord_obj in open_orders:
+        legs = ord_obj.get("legs") or []
+        if len(legs) == 2 and any("close" in str(lg.get("position_intent") or "").lower() for lg in legs):
+            leg_syms = frozenset(str(lg.get("symbol") or "").upper() for lg in legs)
+            open_closing_by_legs[leg_syms] = str(ord_obj.get("id") or "")
+
+    # Fetch live option Greeks for all short legs & refresh TV technicals for any missing tickers
+    short_occs: list[str] = []
+    missing_tv_tickers: set[str] = set()
+    for (underlying, _yymmdd, _cp), legs in groups.items():
+        if underlying not in tv_client._structures:
+            missing_tv_tickers.add(underlying)
+        for lg in legs:
+            if lg["qty"] < 0:
+                short_occs.append(lg["symbol"])
+
+    if missing_tv_tickers:
+        tv_client.refresh_live_market_data(tickers=sorted(missing_tv_tickers))
+
+    snaps = alpaca_client.fetch_option_snapshots(short_occs)
+    today_utc = datetime.now(timezone.utc).date()
+    hydrated: list[Trade] = []
+
+    for (underlying, yymmdd, cp), legs in sorted(groups.items()):
+        short_leg = next((lg for lg in legs if lg["qty"] < 0), None)
+        long_leg = next((lg for lg in legs if lg["qty"] > 0), None)
+        if short_leg is None or long_leg is None:
+            continue
+
+        strategy = "BULL_PUT_SPREAD" if cp == "P" else "BEAR_CALL_SPREAD"
+        exp_date = f"20{yymmdd[:2]}-{yymmdd[2:4]}-{yymmdd[4:6]}"
+        dte = max(1, (datetime.strptime(exp_date, "%Y-%m-%d").date() - today_utc).days)
+        contracts = abs(short_leg["qty"])
+        entry_credit = round(max(0.05, short_leg["avg_entry_price"] - long_leg["avg_entry_price"]), 2)
+        spread_mark = round(max(0.01, short_leg["current_price"] - long_leg["current_price"]), 2)
+        target_close = round(entry_credit * 0.50, 2)
+        width = abs(short_leg["strike"] - long_leg["strike"])
+        collateral = round(max(0.0, (width - entry_credit) * 100.0 * contracts), 2)
+
+        s_snap = snaps.get(short_leg["symbol"]) or {}
+        s_greeks = s_snap.get("greeks") or {}
+        short_delta = round(abs(float(s_greeks.get("delta") or 0.30)), 4)
+
+        # Ensure technicals & UW flow snapshot exist for monitor evaluation
+        try:
+            tech = tv_client.get_technical_structure(underlying)
+            sr_anchor = (
+                tech.horizontal_support_poc
+                if strategy == "BULL_PUT_SPREAD"
+                else tech.horizontal_resistance_ceiling
+            )
+            atr_14 = tech.atr_14
+        except KeyError:
+            sr_anchor = short_leg["strike"]
+            atr_14 = max(1.0, width)
+
+        if underlying not in uw_client._snapshots:
+            is_etf = underlying in ETF_TICKERS
+            uw_client._snapshots[underlying] = FlowSnapshot(
+                ticker=underlying,
+                iv_rank=50.0,
+                days_to_earnings=999 if is_etf else 65,
+                next_earnings_date="N/A" if is_etf else "2027-02-01",
+                bullish_premium=100_000_000.0,
+                bearish_premium=100_000_000.0,
+                net_call_premium=0.0,
+                net_put_premium=0.0,
+                ask_sweep_ratio=0.60,
+                darkpool_net_flow_1h=0.0,
+                darkpool_flow_zscore=0.0,
+                overhead_call_wall=short_leg["strike"] if cp == "C" else 0.0,
+                put_support_wall=short_leg["strike"] if cp == "P" else 0.0,
+            )
+
+        leg_key = frozenset([short_leg["symbol"], long_leg["symbol"]])
+        gtc_uuid = open_closing_by_legs.get(leg_key)
+        idem_key = f"LIVE_{underlying}_{strategy}_{exp_date}_{short_leg['strike']:g}-{long_leg['strike']:g}"
+
+        # Auto-stage missing 50% GTC take-profit order on Alpaca if none is resting
+        if not gtc_uuid and alpaca_client._has_live_credentials() and target_close >= 0.05:
+            gtc_ord = alpaca_client.submit_limit_order(
+                idempotency_key=f"{idem_key}_GTC_50PCT",
+                ticker=underlying,
+                strategy=strategy,
+                order_type="GTC_TAKE_PROFIT",
+                limit_price=target_close,
+                contracts=contracts,
+                metadata={
+                    "expiration_date": exp_date,
+                    "short_strike": short_leg["strike"],
+                    "long_strike": long_leg["strike"],
+                },
+            )
+            gtc_uuid = str(gtc_ord.metadata.get("alpaca_latest_order_id") or gtc_ord.order_id)
+            notifier.notify_order_submitted(
+                ticker=underlying,
+                strategy=strategy,
+                contracts=contracts,
+                strikes=f"${short_leg['strike']:g}/${long_leg['strike']:g}",
+                expiration_date=exp_date,
+                limit_price=target_close,
+                order_type="GTC_TAKE_PROFIT",
+                order_id=gtc_uuid,
+            )
+
+        existing = (
+            session.query(Trade)
+            .filter(Trade.idempotency_key == idem_key)
+            .first()
+        )
+        if existing is not None:
+            existing.current_mark = spread_mark
+            existing.short_delta = short_delta
+            existing.dte_at_entry = dte
+            existing.tv_sr_anchor = sr_anchor
+            existing.atr_14 = atr_14
+            if gtc_uuid:
+                existing.gtc_order_id = gtc_uuid
+            existing.status = "OPEN"
+            hydrated.append(existing)
+        else:
+            tr = Trade(
+                idempotency_key=idem_key,
+                ticker=underlying,
+                strategy=strategy,
+                expiration_date=exp_date,
+                dte_at_entry=dte,
+                short_strike=short_leg["strike"],
+                long_strike=long_leg["strike"],
+                short_option_id=short_leg["symbol"],
+                long_option_id=long_leg["symbol"],
+                contracts=contracts,
+                entry_credit=entry_credit,
+                target_close_price=target_close,
+                current_mark=spread_mark,
+                short_delta=short_delta,
+                tv_sr_anchor=sr_anchor,
+                atr_14=atr_14,
+                collateral_usd=collateral,
+                unrealized_pnl_usd=round(short_leg["unrealized_pl"] + long_leg["unrealized_pl"], 2),
+                slippage_usd=0.0,
+                entry_order_id="live-alpaca-sync",
+                gtc_order_id=gtc_uuid,
+                execution_mode="ALPACA_PAPER",
+                status="OPEN",
+            )
+            session.add(tr)
+            session.flush()
+            hydrated.append(tr)
+
+    return hydrated
+
+
 def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any]:
     """
     Executes a scheduled local paper-trading cycle against the default Robinhood 'MCP' account (512500422)
@@ -254,13 +450,43 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
                     }
                 )
 
-        # Evaluate open paper trades through the Loose-First + VIX + ML Monitor
+        notifier = Notifier()
+        live_positions = alpaca_client.fetch_live_positions() if alpaca_client._has_live_credentials() else []
+        live_open_orders = (
+            alpaca_client.fetch_live_orders(status="open", limit=25)
+            if alpaca_client._has_live_credentials()
+            else []
+        )
+        if alpaca_client._has_live_credentials() and live_positions:
+            _sync_live_alpaca_positions_to_session(
+                session=session,
+                alpaca_client=alpaca_client,
+                tv_client=tv_client,
+                uw_client=uw_client,
+                live_positions=live_positions,
+                open_orders=live_open_orders,
+                notifier=notifier,
+            )
+
+        # Evaluate ALL open trades (including hydrated live Alpaca spreads) through the v5 Risk Monitor
         open_trades = session.query(Trade).filter(Trade.status == "OPEN").all()
         monitor_checks: list[dict[str, Any]] = []
         vix_snap = tv_client.get_vix_snapshot()
+        actionable_exits = (
+            "HARD_STOP_EXIT",
+            "EARLY_CUT_ML_OVERRIDE",
+            "EARLY_CUT_DELTA_VELOCITY",
+            "21_DTE_ROLL",
+            "14_DTE_GAMMA_SHIELD",
+            "FAST_42PCT_TAKE_PROFIT",
+            "TREND_RUNNER_65PCT_HARVEST",
+        )
         for tr in open_trades:
-            tech = tv_client.get_technical_structure(tr.ticker)
-            flow = uw_client.get_flow_snapshot(tr.ticker)
+            try:
+                tech = tv_client.get_technical_structure(tr.ticker)
+                flow = uw_client.get_flow_snapshot(tr.ticker)
+            except KeyError:
+                continue
             pos_input = PositionStressInput(
                 ticker=tr.ticker,
                 strategy=tr.strategy,
@@ -284,7 +510,7 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
             )
             decision = monitor.poll_and_log(session=session, pos=pos_input, trade=tr)
             defensive_exit = None
-            if decision.action in ("HARD_STOP_EXIT", "EARLY_CUT_ML_OVERRIDE", "21_DTE_ROLL"):
+            if decision.action in actionable_exits:
                 exit_reason = "21_DTE_ROLL" if decision.action == "21_DTE_ROLL" else "HARD_STOP_EXIT"
                 defensive_exit = exec_worker.execute_defensive_exit_or_roll(
                     session=session,
@@ -293,6 +519,21 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
                     current_mid_debit=tr.current_mark,
                     chase_steps_required=1,
                     chase_step_increment=0.02,
+                )
+                notifier.send_alert(
+                    title=f"POSITION MONITOR TRIGGERED ({decision.action}) — {tr.contracts}x {tr.ticker}",
+                    message=(
+                        f"Executed Cancel-First + closing limit for {tr.contracts}x **{tr.ticker}** "
+                        f"`{tr.expiration_date}` `${tr.short_strike:g}/${tr.long_strike:g}` "
+                        f"({format_spread_type(tr.strategy)}) @ `${tr.current_mark:.2f}` debit.\n"
+                        f"Reason: {decision.rationale}"
+                    ),
+                    metadata={
+                        "action": decision.action,
+                        "spread_type": format_spread_type(tr.strategy),
+                        "short_delta": f"{tr.short_delta:.2f}",
+                        "mark_debit": f"${tr.current_mark:.2f}",
+                    },
                 )
             monitor_checks.append(
                 {
@@ -315,9 +556,7 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
         journal = TradeJournalLogger()
         journal.record_trades_from_session(session=session)
 
-    notifier = Notifier()
     live_order_alerts = _dispatch_live_order_alerts(alpaca_client, notifier)
-    live_positions = alpaca_client.fetch_live_positions() if alpaca_client._has_live_credentials() else []
     live_book = _summarize_live_alpaca_spreads(live_positions)
     active_spreads_count = (
         live_book["active_spreads_count"]

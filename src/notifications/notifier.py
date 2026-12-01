@@ -97,6 +97,63 @@ class Notifier:
             logger.warning("Webhook delivery failed: %s", exc)
             return False
 
+    def send_file_attachment(
+        self,
+        title: str,
+        message: str,
+        file_path: str | Any,
+        metadata: dict[str, Any] | None = None,
+    ) -> bool:
+        """
+        Send a Discord webhook message with a Markdown/report file attached so reports
+        generated inside ephemeral Render cron containers persist directly in Discord.
+        """
+        from pathlib import Path
+        import json as _json
+
+        fpath = Path(file_path)
+        if not self.webhook_url or "discord.com/api/webhooks" not in self.webhook_url or not fpath.exists():
+            return self.send_alert(title=title, message=message, metadata=metadata)
+
+        full_width_keys = {"open_positions", "management_strategy", "details"}
+        fields = []
+        for k, v in list((metadata or {}).items())[:10]:
+            val_str = str(v)
+            is_multiline = "\n" in val_str or str(k).lower() in full_width_keys or len(val_str) > 48
+            fields.append(
+                {
+                    "name": str(k),
+                    "value": val_str[:1020] if is_multiline else f"`{val_str}`",
+                    "inline": not is_multiline,
+                }
+            )
+        payload_json = {
+            "username": "Poor Man's Options Agent",
+            "content": f"**{title}**\n{message}",
+            "embeds": [
+                {
+                    "title": title,
+                    "description": message,
+                    "color": 1096065,
+                    "fields": fields,
+                }
+            ],
+        }
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                with fpath.open("rb") as fh:
+                    resp = client.post(
+                        self.webhook_url,
+                        data={"payload_json": _json.dumps(payload_json)},
+                        files={"file": (fpath.name, fh, "text/markdown")},
+                    )
+                    resp.raise_for_status()
+            self.sent_messages.append({"title": title, "message": message, "attachment": fpath.name})
+            return True
+        except Exception as exc:
+            logger.warning("Discord file attachment upload failed: %s", exc)
+            return self.send_alert(title=title, message=message, metadata=metadata)
+
     def notify_order_submitted(
         self,
         ticker: str,

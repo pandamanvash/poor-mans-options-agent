@@ -409,8 +409,10 @@ def main() -> None:
         )
         sleep_s = 60 if min_interval <= 60 else 60
         tick += 1
+        live_book = summary.get("live_alpaca_book", {})
+        active_cnt = int(live_book.get("active_spreads_count", len(active))) or len(decisions)
         print(
-            f"[UnifiedOptionsWorker] Tick #{tick}: managed {len(active)} active spread(s), "
+            f"[UnifiedOptionsWorker] Tick #{tick}: managed {active_cnt} active spread(s), "
             f"evaluated {len(decisions)} monitor decision(s); next tick in {sleep_s}s."
         )
         time.sleep(sleep_s)

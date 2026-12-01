@@ -26,7 +26,7 @@ class GeminiFillAdvisor:
         model: str | None = None,
     ) -> None:
         self.api_key = api_key if api_key is not None else settings.gemini_api_key
-        self.model = model or settings.gemini_model or "gemini-2.5-flash-lite"
+        self.model = model or settings.gemini_model or "gemini-3.5-flash-lite"
 
     def is_configured(self) -> bool:
         return bool(self.api_key and self.api_key != "REPLACE_IN_RENDER_DASHBOARD")

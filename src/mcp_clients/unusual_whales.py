@@ -236,12 +236,14 @@ class UnusualWhalesClient:
 
             # Derive live IV Rank proxy from short-leg IV and VIX level
             short_iv = float(ref_cand.short_leg.implied_volatility or 0.35)
+            if short_iv > 3.0:
+                short_iv /= 100.0
             is_etf = sym in ETF_TICKERS
-            # Normalize ETF IV (typical 15-35%) vs single-stock IV (typical 25-75%)
-            iv_low, iv_high = (0.14, 0.34) if is_etf else (0.24, 0.72)
-            iv_pct = (short_iv - iv_low) / max(0.05, iv_high - iv_low)
-            vix_boost = max(0.0, (vix_price - 18.0) * 1.5)
-            est_ivr = round(max(20.0, min(95.0, iv_pct * 80.0 + vix_boost)), 2)
+            # Normalize ETF IV (typical 10-26%) vs single-stock IV (typical 24-72%)
+            iv_low, iv_high = (0.10, 0.26) if is_etf else (0.24, 0.72)
+            iv_pct = max(0.0, (short_iv - iv_low) / max(0.05, iv_high - iv_low))
+            vix_boost = max(0.0, (vix_price - 16.0) * 2.2)
+            est_ivr = round(max(25.0, min(95.0, iv_pct * 75.0 + vix_boost)), 2)
 
             # Derive directional flow proxy from put/call IV skew and 50-EMA trend
             put_iv = float(bp.short_leg.implied_volatility) if bp else short_iv
