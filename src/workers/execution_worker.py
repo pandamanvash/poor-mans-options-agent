@@ -357,6 +357,8 @@ class ExecutionWorker:
             "exit_slippage_usd": exit_slippage,
             "realized_pnl_usd": realized_pnl,
             "status": trade.status,
+            "live_submission_ok": exit_order.metadata.get("live_submission_ok", True),
+            "live_submission_error": exit_order.metadata.get("live_submission_error"),
         }
 
 

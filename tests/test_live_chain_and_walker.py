@@ -593,6 +593,46 @@ class TestLiveChainAndWalker(unittest.TestCase):
         bp_ok, _ = uw.validate_bull_put_flow("AAPL", min_iv_rank=42.0)
         self.assertTrue(bp_ok)
 
+    @patch("src.mcp_clients.alpaca.httpx.Client")
+    def test_defensive_exit_uses_unique_client_order_id_and_market_mleg(self, mock_client_cls: MagicMock) -> None:
+        mock_http = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = mock_http
+        mock_http.post.side_effect = [
+            _FakeResp(200, {"id": "11111111-1111-1111-1111-111111111111"}),
+            _FakeResp(422, {"message": "rejected"}),
+        ]
+
+        client = AlpacaPaperClient(
+            api_key="PKTEST",
+            secret_key="SKTEST",
+            base_url="https://paper-api.alpaca.markets",
+        )
+        long_key = "LIVE_GLD_BEAR_CALL_SPREAD_2026-12-31_340-345_HARD_STOP_EXIT"
+        o1 = client.submit_limit_order(
+            idempotency_key=long_key,
+            ticker="GLD",
+            strategy="BEAR_CALL_SPREAD",
+            order_type="DEFENSIVE_EXIT",
+            limit_price=2.95,
+            contracts=2,
+            metadata={"expiration_date": "2026-12-31", "short_strike": 340.0, "long_strike": 345.0},
+        )
+        o2 = client.submit_limit_order(
+            idempotency_key=long_key,
+            ticker="GLD",
+            strategy="BEAR_CALL_SPREAD",
+            order_type="DEFENSIVE_EXIT",
+            limit_price=2.95,
+            contracts=2,
+            metadata={"expiration_date": "2026-12-31", "short_strike": 340.0, "long_strike": 345.0},
+        )
+        self.assertEqual(o1.mleg_payload["type"], "market")
+        self.assertNotIn("limit_price", o1.mleg_payload)
+        self.assertLessEqual(len(o1.mleg_payload["client_order_id"]), 48)
+        self.assertNotEqual(o1.mleg_payload["client_order_id"], o2.mleg_payload["client_order_id"])
+        self.assertTrue(o1.metadata["live_submission_ok"])
+        self.assertFalse(o2.metadata["live_submission_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

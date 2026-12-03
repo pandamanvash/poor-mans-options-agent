@@ -71,11 +71,13 @@ def build_mleg_order_payload(
     limit_price: float,
     is_closing: bool = False,
     time_in_force: str = "day",
+    order_exec_type: str = "limit",
 ) -> dict[str, Any]:
     """
     Build a payload compatible with `alpaca/place_option_order` and `POST /v2/orders`:
       - order_class="mleg"
       - Negative limit_price for net credit (entry), positive limit_price for net debit (closing).
+      - Supports order_exec_type="market" for urgent hard-stop exits (omits limit_price).
     """
     option_type = "put" if "PUT" in strategy.upper() else "call"
     short_occ = build_occ_symbol(ticker, expiration_date, option_type, short_strike)
@@ -90,13 +92,12 @@ def build_mleg_order_payload(
         long_side, long_intent = "sell", "sell_to_close"
         signed_limit = abs(round(limit_price, 2))
 
-    return {
+    payload: dict[str, Any] = {
         "client_order_id": idempotency_key[:48],
         "order_class": "mleg",
-        "type": "limit",
+        "type": order_exec_type,
         "time_in_force": time_in_force,
         "qty": str(contracts),
-        "limit_price": f"{signed_limit:.2f}",
         "legs": [
             {
                 "symbol": short_occ,
@@ -112,6 +113,9 @@ def build_mleg_order_payload(
             },
         ],
     }
+    if order_exec_type != "market":
+        payload["limit_price"] = f"{signed_limit:.2f}"
+    return payload
 
 
 @dataclass
@@ -195,6 +199,19 @@ class AlpacaPaperClient:
         except Exception as exc:
             logger.warning("Alpaca /v2/account sync warning: %s", exc)
             return False
+
+    def is_market_open(self) -> bool:
+        """Check Alpaca /v2/clock so defensive exits only fire during live US options hours."""
+        if not self._has_live_credentials():
+            return True
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                resp = client.get(f"{self.base_url}/v2/clock", headers=self._headers())
+                if resp.status_code == 200:
+                    return bool(resp.json().get("is_open", False))
+        except Exception as exc:
+            logger.warning("Alpaca /v2/clock check warning: %s", exc)
+        return False
 
     def fetch_live_positions(self) -> list[dict[str, Any]]:
         if not self._has_live_credentials():
@@ -737,10 +754,18 @@ class AlpacaPaperClient:
         meta = dict(metadata or {})
         is_closing = order_type in ("GTC_TAKE_PROFIT", "DEFENSIVE_EXIT", "DEFENSIVE_ROLL")
         tif = "gtc" if order_type == "GTC_TAKE_PROFIT" else "day"
+        # Use unique <=48-char client_order_id for closing orders so retries never hit Alpaca 422 collisions
+        client_ord_id = (
+            f"{idempotency_key[:41]}_{uuid.uuid4().hex[:6]}"
+            if is_closing
+            else idempotency_key[:48]
+        )
+        # Hard-stop defensive exits execute as market mleg during RTH so stops fill immediately
+        exec_type = "market" if order_type == "DEFENSIVE_EXIT" else "limit"
         payload: dict[str, Any] = {}
         if {"expiration_date", "short_strike", "long_strike"}.issubset(meta.keys()):
             payload = build_mleg_order_payload(
-                idempotency_key=idempotency_key,
+                idempotency_key=client_ord_id,
                 ticker=ticker,
                 strategy=strategy,
                 expiration_date=str(meta["expiration_date"]),
@@ -750,10 +775,12 @@ class AlpacaPaperClient:
                 limit_price=limit_price,
                 is_closing=is_closing,
                 time_in_force=tif,
+                order_exec_type=exec_type,
             )
 
         order_id = f"alpaca-{uuid.uuid4().hex[:12]}"
         if self._has_live_credentials() and payload:
+            meta["live_submission_ok"] = False
             try:
                 with httpx.Client(timeout=8.0) as client:
                     resp = client.post(
@@ -767,13 +794,18 @@ class AlpacaPaperClient:
                         if live_uuid:
                             order_id = f"alpaca-{live_uuid}"
                             meta["alpaca_latest_order_id"] = live_uuid
+                            meta["live_submission_ok"] = True
                     else:
-                        logger.info(
-                            "Alpaca /v2/orders response (%s): %s",
+                        meta["live_submission_error"] = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                        logger.warning(
+                            "Alpaca /v2/orders rejected (%s) for %s %s: %s",
                             resp.status_code,
+                            ticker,
+                            order_type,
                             resp.text[:200],
                         )
             except Exception as exc:
+                meta["live_submission_error"] = str(exc)
                 logger.warning("Alpaca /v2/orders submission note: %s", exc)
 
         order = AlpacaSimulatedOrder(
@@ -800,7 +832,7 @@ class AlpacaPaperClient:
         order.steps_walked += 1
 
         raw_uuid = str(order.metadata.get("alpaca_latest_order_id") or "") or _extract_alpaca_uuid(order_id)
-        if self._has_live_credentials() and raw_uuid:
+        if self._has_live_credentials() and raw_uuid and order.mleg_payload.get("type") != "market":
             is_closing = order.order_type in ("GTC_TAKE_PROFIT", "DEFENSIVE_EXIT", "DEFENSIVE_ROLL")
             signed_limit = abs(order.limit_price) if is_closing else -abs(order.limit_price)
             try:

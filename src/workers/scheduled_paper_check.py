@@ -312,16 +312,17 @@ def _sync_live_alpaca_positions_to_session(
                 },
             )
             gtc_uuid = str(gtc_ord.metadata.get("alpaca_latest_order_id") or gtc_ord.order_id)
-            notifier.notify_order_submitted(
-                ticker=underlying,
-                strategy=strategy,
-                contracts=contracts,
-                strikes=f"${short_leg['strike']:g}/${long_leg['strike']:g}",
-                expiration_date=exp_date,
-                limit_price=target_close,
-                order_type="GTC_TAKE_PROFIT",
-                order_id=gtc_uuid,
-            )
+            if gtc_ord.metadata.get("live_submission_ok", True):
+                notifier.notify_order_submitted(
+                    ticker=underlying,
+                    strategy=strategy,
+                    contracts=contracts,
+                    strikes=f"${short_leg['strike']:g}/${long_leg['strike']:g}",
+                    expiration_date=exp_date,
+                    limit_price=target_close,
+                    order_type="GTC_TAKE_PROFIT",
+                    order_id=gtc_uuid,
+                )
 
         existing = (
             session.query(Trade)
@@ -512,30 +513,39 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
             decision = monitor.poll_and_log(session=session, pos=pos_input, trade=tr)
             defensive_exit = None
             if decision.action in actionable_exits:
-                exit_reason = "21_DTE_ROLL" if decision.action == "21_DTE_ROLL" else "HARD_STOP_EXIT"
-                defensive_exit = exec_worker.execute_defensive_exit_or_roll(
-                    session=session,
-                    trade=tr,
-                    exit_reason=exit_reason,
-                    current_mid_debit=tr.current_mark,
-                    chase_steps_required=1,
-                    chase_step_increment=0.02,
-                )
-                notifier.send_alert(
-                    title=f"POSITION MONITOR TRIGGERED ({decision.action}) — {tr.contracts}x {tr.ticker}",
-                    message=(
-                        f"Executed Cancel-First + closing limit for {tr.contracts}x **{tr.ticker}** "
-                        f"`{tr.expiration_date}` `${tr.short_strike:g}/${tr.long_strike:g}` "
-                        f"({format_spread_type(tr.strategy)}) @ `${tr.current_mark:.2f}` debit.\n"
-                        f"Reason: {decision.rationale}"
-                    ),
-                    metadata={
-                        "action": decision.action,
-                        "spread_type": format_spread_type(tr.strategy),
-                        "short_delta": f"{tr.short_delta:.2f}",
-                        "mark_debit": f"${tr.current_mark:.2f}",
-                    },
-                )
+                if not alpaca_client.is_market_open():
+                    defensive_exit = {
+                        "trade_id": tr.id,
+                        "ticker": tr.ticker,
+                        "status": "DEFERRED_MARKET_CLOSED",
+                        "reason": "Options market closed; preserving resting GTC TP until US RTH open.",
+                    }
+                else:
+                    exit_reason = "21_DTE_ROLL" if decision.action == "21_DTE_ROLL" else "HARD_STOP_EXIT"
+                    defensive_exit = exec_worker.execute_defensive_exit_or_roll(
+                        session=session,
+                        trade=tr,
+                        exit_reason=exit_reason,
+                        current_mid_debit=tr.current_mark,
+                        chase_steps_required=1,
+                        chase_step_increment=0.02,
+                    )
+                    if defensive_exit.get("live_submission_ok", True):
+                        notifier.send_alert(
+                            title=f"POSITION MONITOR TRIGGERED ({decision.action}) — {tr.contracts}x {tr.ticker}",
+                            message=(
+                                f"Executed Cancel-First + closing market exit for {tr.contracts}x **{tr.ticker}** "
+                                f"`{tr.expiration_date}` `${tr.short_strike:g}/${tr.long_strike:g}` "
+                                f"({format_spread_type(tr.strategy)}) @ ~`${tr.current_mark:.2f}` debit.\n"
+                                f"Reason: {decision.rationale}"
+                            ),
+                            metadata={
+                                "action": decision.action,
+                                "spread_type": format_spread_type(tr.strategy),
+                                "short_delta": f"{tr.short_delta:.2f}",
+                                "mark_debit": f"${tr.current_mark:.2f}",
+                            },
+                        )
             monitor_checks.append(
                 {
                     "ticker": tr.ticker,
