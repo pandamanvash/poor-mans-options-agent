@@ -133,7 +133,7 @@ class UnusualWhalesClient:
         """
         Cloud-native Unusual Whales REST API refresh (no local computer needed):
         Queries:
-          1. GET https://api.unusualwhales.com/api/stock/{ticker}/option-volume
+          1. GET https://api.unusualwhales.com/api/stock/{ticker}/options-volume
           2. GET https://api.unusualwhales.com/api/stock/{ticker}/iv-rank
           3. GET https://api.unusualwhales.com/api/darkpool/{ticker}
         Directly overwrites static snapshots (including darkpool_net_flow_1h,
@@ -155,13 +155,19 @@ class UnusualWhalesClient:
                 default_dte_earnings = 999 if is_etf else 65
                 default_earnings_date = "N/A" if is_etf else "2027-02-01"
                 try:
-                    # 1. Option Volume & Premium Flow
+                    # 1. Option Volume & Premium Flow (plural /options-volume per UW OpenAPI)
                     resp = client.get(
-                        f"https://api.unusualwhales.com/api/stock/{sym}/option-volume",
+                        f"https://api.unusualwhales.com/api/stock/{sym}/options-volume",
                         headers=headers,
+                        params={"limit": "1"},
                     )
                     if resp.status_code != 200:
-                        logger.info("UW /option-volume HTTP %s for %s", resp.status_code, sym)
+                        logger.warning(
+                            "UW /options-volume HTTP %s for %s: %s",
+                            resp.status_code,
+                            sym,
+                            (resp.text or "")[:120],
+                        )
                         results[sym] = False
                         continue
 
@@ -190,7 +196,7 @@ class UnusualWhalesClient:
                     else:
                         ask_sweep = round(max(0.50, min(0.85, 0.62 + abs(imbalance) * 0.4)), 3)
 
-                    # 2. Live IV Rank (from option-volume or dedicated /iv-rank endpoint)
+                    # 2. Live IV Rank (UW /iv-rank returns rows oldest-first -> latest is [-1])
                     raw_ivr = row.get("iv_rank") or row.get("iv_rank_1y")
                     if raw_ivr is None:
                         try:
@@ -201,12 +207,20 @@ class UnusualWhalesClient:
                             if ivr_resp.status_code == 200:
                                 ivr_data = ivr_resp.json().get("data") or []
                                 ivr_row = (
-                                    ivr_data[0]
+                                    ivr_data[-1]
                                     if isinstance(ivr_data, list) and ivr_data
                                     else (ivr_data if isinstance(ivr_data, dict) else {})
                                 )
                                 raw_ivr = ivr_row.get("iv_rank_1y") or ivr_row.get("iv_rank")
-                        except Exception:
+                            else:
+                                logger.warning(
+                                    "UW /iv-rank HTTP %s for %s: %s",
+                                    ivr_resp.status_code,
+                                    sym,
+                                    (ivr_resp.text or "")[:120],
+                                )
+                        except Exception as ivr_exc:
+                            logger.warning("UW /iv-rank exception for %s: %s", sym, ivr_exc)
                             raw_ivr = None
 
                     if raw_ivr is not None:

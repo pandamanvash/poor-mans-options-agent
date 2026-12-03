@@ -544,7 +544,7 @@ class TestLiveChainAndWalker(unittest.TestCase):
         mock_client_cls.return_value.__enter__.return_value = mock_http
 
         def fake_get(url: str, **kwargs):
-            if "/option-volume" in url:
+            if "/options-volume" in url:
                 return _FakeResp(
                     200,
                     {
@@ -563,7 +563,7 @@ class TestLiveChainAndWalker(unittest.TestCase):
                     },
                 )
             if "/iv-rank" in url:
-                return _FakeResp(200, {"data": [{"iv_rank_1y": "0.54"}]})
+                return _FakeResp(200, {"data": [{"iv_rank_1y": "0.18"}, {"iv_rank_1y": "0.54"}]})
             if "/darkpool/" in url:
                 return _FakeResp(
                     200,

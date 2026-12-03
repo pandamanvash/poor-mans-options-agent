@@ -394,11 +394,12 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
     )
     # Cloud-native live data refresh (works 100% on Render without local PC/MCPs)
     walked_orders: list[dict[str, Any]] = []
+    uw_refresh_status: dict[str, bool] = {}
     if alpaca_client._has_live_credentials():
         tv_client.refresh_live_market_data(tickers=DEFAULT_WATCHLIST)
         vix_check = tv_client.analyze_vix_regime()
         is_panic = vix_check.regime == VixRegime.REGIME_4_PANIC_BACKWARDATION
-        uw_client.refresh_live_flow(tickers=DEFAULT_WATCHLIST)
+        uw_refresh_status = uw_client.refresh_live_flow(tickers=DEFAULT_WATCHLIST)
         alpaca_client.scan_live_option_chains(
             tickers=DEFAULT_WATCHLIST,
             panic_regime=is_panic,
@@ -572,6 +573,7 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
         "vix_regime": screen_res["vix_regime"],
         "vix_summary": screen_res["vix_summary"],
         "scanned_candidates_count": len(exec_broker_client.spread_candidates),
+        "uw_refresh_status": uw_refresh_status,
         "evaluated_candidates_summary": {
             "queued": screen_res.get("queued_intents", []),
             "rejected": screen_res.get("rejected_candidates", []),
