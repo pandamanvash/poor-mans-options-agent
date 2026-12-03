@@ -132,9 +132,12 @@ class UnusualWhalesClient:
     def refresh_live_flow(self, tickers: Sequence[str] | None = None) -> dict[str, bool]:
         """
         Cloud-native Unusual Whales REST API refresh (no local computer needed):
-        Queries https://api.unusualwhales.com/api/stock/{ticker}/option-volume
-        directly using UNUSUAL_WHALES_API_KEY stored on Render, supporting any
-        dynamic watchlist ticker (including index ETFs SPY/QQQ/IWM).
+        Queries:
+          1. GET https://api.unusualwhales.com/api/stock/{ticker}/option-volume
+          2. GET https://api.unusualwhales.com/api/stock/{ticker}/iv-rank
+          3. GET https://api.unusualwhales.com/api/darkpool/{ticker}
+        Directly overwrites static snapshots (including darkpool_net_flow_1h,
+        darkpool_flow_zscore, ask_sweep_ratio, and iv_rank) for all watchlist tickers.
         """
         results: dict[str, bool] = {}
         if not self._has_live_api_key():
@@ -152,55 +155,120 @@ class UnusualWhalesClient:
                 default_dte_earnings = 999 if is_etf else 65
                 default_earnings_date = "N/A" if is_etf else "2027-02-01"
                 try:
+                    # 1. Option Volume & Premium Flow
                     resp = client.get(
                         f"https://api.unusualwhales.com/api/stock/{sym}/option-volume",
                         headers=headers,
                     )
-                    if resp.status_code == 200:
-                        rows = resp.json().get("data") or []
-                        row = rows[0] if isinstance(rows, list) and rows else (rows if isinstance(rows, dict) else {})
-                        call_prem = float(row.get("call_premium") or (base.bullish_premium if base else 0.0))
-                        put_prem = float(row.get("put_premium") or (base.bearish_premium if base else 0.0))
-                        net_call = float(row.get("net_call_premium") or (base.net_call_premium if base else 0.0))
-                        net_put = float(row.get("net_put_premium") or (base.net_put_premium if base else 0.0))
-                        raw_ivr = row.get("iv_rank")
-                        if raw_ivr is not None:
-                            iv_rank = float(raw_ivr)
-                            if iv_rank <= 1.0:
-                                iv_rank *= 100.0
-                        else:
-                            iv_rank = base.iv_rank if base else 52.0
-
-                        total_prem = max(1.0, call_prem + put_prem)
-                        imbalance = (call_prem - put_prem) / total_prem
-                        if base is not None:
-                            dp_net = base.darkpool_net_flow_1h
-                            dp_z = base.darkpool_flow_zscore
-                            ask_sweep = base.ask_sweep_ratio
-                        else:
-                            # Derive institutional directional proxy from live call/put premium imbalance
-                            dp_net = round(call_prem - put_prem, 2)
-                            dp_z = round(max(-2.5, min(2.5, imbalance * 5.0)), 2)
-                            ask_sweep = round(max(0.50, min(0.85, 0.62 + abs(imbalance) * 0.4)), 2)
-
-                        self._snapshots[sym] = FlowSnapshot(
-                            ticker=sym,
-                            iv_rank=round(iv_rank, 2),
-                            days_to_earnings=base.days_to_earnings if base else default_dte_earnings,
-                            next_earnings_date=base.next_earnings_date if base else default_earnings_date,
-                            bullish_premium=call_prem,
-                            bearish_premium=put_prem,
-                            net_call_premium=net_call,
-                            net_put_premium=net_put,
-                            ask_sweep_ratio=ask_sweep,
-                            darkpool_net_flow_1h=dp_net,
-                            darkpool_flow_zscore=dp_z,
-                            overhead_call_wall=base.overhead_call_wall if base else 0.0,
-                            put_support_wall=base.put_support_wall if base else 0.0,
-                        )
-                        results[sym] = True
-                    else:
+                    if resp.status_code != 200:
+                        logger.info("UW /option-volume HTTP %s for %s", resp.status_code, sym)
                         results[sym] = False
+                        continue
+
+                    rows = resp.json().get("data") or []
+                    row = (
+                        rows[0]
+                        if isinstance(rows, list) and rows
+                        else (rows if isinstance(rows, dict) else {})
+                    )
+                    call_prem = float(row.get("call_premium") or (base.bullish_premium if base else 0.0))
+                    put_prem = float(row.get("put_premium") or (base.bearish_premium if base else 0.0))
+                    net_call = float(row.get("net_call_premium") or (base.net_call_premium if base else 0.0))
+                    net_put = float(row.get("net_put_premium") or (base.net_put_premium if base else 0.0))
+
+                    # Compute live ask_sweep_ratio from ask-side vs bid-side volume when available
+                    ask_vol = float(row.get("call_volume_ask_side") or 0.0) + float(
+                        row.get("put_volume_ask_side") or 0.0
+                    )
+                    bid_vol = float(row.get("call_volume_bid_side") or 0.0) + float(
+                        row.get("put_volume_bid_side") or 0.0
+                    )
+                    total_prem = max(1.0, call_prem + put_prem)
+                    imbalance = (call_prem - put_prem) / total_prem
+                    if (ask_vol + bid_vol) > 0:
+                        ask_sweep = round(max(0.10, min(0.95, ask_vol / (ask_vol + bid_vol))), 3)
+                    else:
+                        ask_sweep = round(max(0.50, min(0.85, 0.62 + abs(imbalance) * 0.4)), 3)
+
+                    # 2. Live IV Rank (from option-volume or dedicated /iv-rank endpoint)
+                    raw_ivr = row.get("iv_rank") or row.get("iv_rank_1y")
+                    if raw_ivr is None:
+                        try:
+                            ivr_resp = client.get(
+                                f"https://api.unusualwhales.com/api/stock/{sym}/iv-rank",
+                                headers=headers,
+                            )
+                            if ivr_resp.status_code == 200:
+                                ivr_data = ivr_resp.json().get("data") or []
+                                ivr_row = (
+                                    ivr_data[0]
+                                    if isinstance(ivr_data, list) and ivr_data
+                                    else (ivr_data if isinstance(ivr_data, dict) else {})
+                                )
+                                raw_ivr = ivr_row.get("iv_rank_1y") or ivr_row.get("iv_rank")
+                        except Exception:
+                            raw_ivr = None
+
+                    if raw_ivr is not None:
+                        iv_rank = float(raw_ivr)
+                        if iv_rank <= 1.0:
+                            iv_rank *= 100.0
+                    else:
+                        iv_rank = base.iv_rank if base else 52.0
+
+                    # 3. Live Dark-Pool Net Flow & Z-Score (/api/darkpool/{sym})
+                    dp_net = round(call_prem - put_prem, 2)
+                    dp_z = round(max(-2.5, min(2.5, imbalance * 5.0)), 2)
+                    try:
+                        dp_resp = client.get(
+                            f"https://api.unusualwhales.com/api/darkpool/{sym}",
+                            headers=headers,
+                            params={"limit": "100"},
+                        )
+                        if dp_resp.status_code == 200:
+                            dp_rows = dp_resp.json().get("data") or []
+                            if isinstance(dp_rows, list) and dp_rows:
+                                signed_dp = 0.0
+                                gross_dp = 0.0
+                                for pr in dp_rows:
+                                    if pr.get("canceled"):
+                                        continue
+                                    prem = float(pr.get("premium") or 0.0)
+                                    if prem <= 0:
+                                        prem = float(pr.get("size") or 0.0) * float(pr.get("price") or 0.0)
+                                    px = float(pr.get("price") or 0.0)
+                                    nbbo_bid = float(pr.get("nbbo_bid") or 0.0)
+                                    nbbo_ask = float(pr.get("nbbo_ask") or 0.0)
+                                    if prem <= 0 or px <= 0:
+                                        continue
+                                    gross_dp += prem
+                                    if nbbo_bid > 0 and nbbo_ask > 0:
+                                        mid = (nbbo_bid + nbbo_ask) / 2.0
+                                        signed_dp += prem if px >= mid else -prem
+                                    else:
+                                        signed_dp += prem if imbalance >= 0 else -prem
+                                if gross_dp > 0:
+                                    dp_net = round(signed_dp, 2)
+                                    dp_z = round(max(-2.5, min(2.5, (signed_dp / gross_dp) * 3.0)), 2)
+                    except Exception as dp_exc:
+                        logger.info("UW /darkpool/%s fallback to option-flow proxy: %s", sym, dp_exc)
+
+                    self._snapshots[sym] = FlowSnapshot(
+                        ticker=sym,
+                        iv_rank=round(iv_rank, 2),
+                        days_to_earnings=base.days_to_earnings if base else default_dte_earnings,
+                        next_earnings_date=base.next_earnings_date if base else default_earnings_date,
+                        bullish_premium=call_prem,
+                        bearish_premium=put_prem,
+                        net_call_premium=net_call,
+                        net_put_premium=net_put,
+                        ask_sweep_ratio=ask_sweep,
+                        darkpool_net_flow_1h=dp_net,
+                        darkpool_flow_zscore=dp_z,
+                        overhead_call_wall=base.overhead_call_wall if base else 0.0,
+                        put_support_wall=base.put_support_wall if base else 0.0,
+                    )
+                    results[sym] = True
                 except Exception as exc:
                     logger.info("UW REST refresh fallback for %s: %s", sym, exc)
                     results[sym] = False

@@ -536,6 +536,63 @@ class TestLiveChainAndWalker(unittest.TestCase):
         self.assertAlmostEqual(by_ticker["NVDA"].short_delta, 0.44, places=2)
         self.assertEqual(by_ticker["AMZN"].gtc_order_id, "gtc-amzn-1")
 
+    @patch("src.mcp_clients.unusual_whales.httpx.Client")
+    def test_uw_refresh_live_flow_overwrites_stale_darkpool_and_ivr(self, mock_client_cls: MagicMock) -> None:
+        from src.mcp_clients.unusual_whales import UnusualWhalesClient
+
+        mock_http = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = mock_http
+
+        def fake_get(url: str, **kwargs):
+            if "/option-volume" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "call_premium": "180000000",
+                                "put_premium": "110000000",
+                                "net_call_premium": "25000000",
+                                "net_put_premium": "-12000000",
+                                "call_volume_ask_side": "70000",
+                                "call_volume_bid_side": "20000",
+                                "put_volume_ask_side": "15000",
+                                "put_volume_bid_side": "15000",
+                            }
+                        ]
+                    },
+                )
+            if "/iv-rank" in url:
+                return _FakeResp(200, {"data": [{"iv_rank_1y": "0.54"}]})
+            if "/darkpool/" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "data": [
+                            {"premium": "900000", "price": "350.10", "nbbo_bid": "350.00", "nbbo_ask": "350.12", "canceled": False},
+                            {"premium": "100000", "price": "350.01", "nbbo_bid": "350.00", "nbbo_ask": "350.12", "canceled": False},
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected UW GET {url}")
+
+        mock_http.get.side_effect = fake_get
+        uw = UnusualWhalesClient(api_key="uw-live-test-key")
+        # Before refresh, static AAPL has negative darkpool flow (-742k)
+        self.assertLess(uw.get_flow_snapshot("AAPL").darkpool_net_flow_1h, 0)
+
+        res = uw.refresh_live_flow(tickers=["AAPL", "SPY"])
+        self.assertTrue(res["AAPL"])
+        self.assertTrue(res["SPY"])
+
+        aapl = uw.get_flow_snapshot("AAPL")
+        self.assertAlmostEqual(aapl.iv_rank, 54.0, places=1)
+        self.assertAlmostEqual(aapl.darkpool_net_flow_1h, 800_000.0, places=1)
+        self.assertGreater(aapl.darkpool_flow_zscore, 1.0)
+        self.assertGreater(aapl.ask_sweep_ratio, 0.65)
+        bp_ok, _ = uw.validate_bull_put_flow("AAPL", min_iv_rank=42.0)
+        self.assertTrue(bp_ok)
+
 
 if __name__ == "__main__":
     unittest.main()
