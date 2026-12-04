@@ -284,11 +284,38 @@ class UnusualWhalesClient:
                     except Exception as dp_exc:
                         logger.info("UW /darkpool/%s fallback to option-flow proxy: %s", sym, dp_exc)
 
+                    # 4. Live Next Earnings Date (/api/stock/{sym}/info) for non-ETFs
+                    live_dte_earnings = base.days_to_earnings if base else default_dte_earnings
+                    live_earnings_date = base.next_earnings_date if base else default_earnings_date
+                    if not is_etf:
+                        try:
+                            info_resp = client.get(
+                                f"https://api.unusualwhales.com/api/stock/{sym}/info",
+                                headers=headers,
+                            )
+                            if info_resp.status_code == 200:
+                                info_data = info_resp.json().get("data") or {}
+                                if isinstance(info_data, dict):
+                                    issue_type = str(info_data.get("issue_type") or "").upper()
+                                    raw_ed = str(info_data.get("next_earnings_date") or "").strip()
+                                    if issue_type == "ETF":
+                                        live_dte_earnings = 999
+                                        live_earnings_date = "N/A"
+                                    elif raw_ed and len(raw_ed) >= 10:
+                                        ed_str = raw_ed[:10]
+                                        ed_dt = datetime.strptime(ed_str, "%Y-%m-%d").date()
+                                        delta_days = (ed_dt - date.today()).days
+                                        if delta_days >= 0:
+                                            live_dte_earnings = delta_days
+                                            live_earnings_date = ed_str
+                        except Exception as info_exc:
+                            logger.info("UW /stock/%s/info earnings fallback: %s", sym, info_exc)
+
                     self._snapshots[sym] = FlowSnapshot(
                         ticker=sym,
                         iv_rank=round(iv_rank, 2),
-                        days_to_earnings=base.days_to_earnings if base else default_dte_earnings,
-                        next_earnings_date=base.next_earnings_date if base else default_earnings_date,
+                        days_to_earnings=live_dte_earnings,
+                        next_earnings_date=live_earnings_date,
                         bullish_premium=call_prem,
                         bearish_premium=put_prem,
                         net_call_premium=net_call,
@@ -409,7 +436,11 @@ class UnusualWhalesClient:
         has_bullish_flow = snap.ask_sweep_ratio >= 0.65 or prem_ratio >= 1.08
         has_non_negative_dp = snap.darkpool_net_flow_1h >= 0.0
         if not (has_bullish_flow and has_non_negative_dp):
-            return False, "Institutional flow or dark pool accumulation not confirmed"
+            return False, (
+                "Institutional flow or dark pool accumulation not confirmed "
+                f"(AskSweep={snap.ask_sweep_ratio:.2f}, Call/Put={prem_ratio:.2f}x, "
+                f"DP_1H=${snap.darkpool_net_flow_1h:+,.0f}, DP_Z={snap.darkpool_flow_zscore:+.2f})"
+            )
         return True, (
             f"IVR={snap.iv_rank:.1f}%, Earnings={snap.days_to_earnings}d, "
             f"AskSweepRatio={snap.ask_sweep_ratio:.2f}, Bull/Bear={prem_ratio:.2f}x, DP_1H=+${snap.darkpool_net_flow_1h:,.0f}"
@@ -428,7 +459,11 @@ class UnusualWhalesClient:
             or snap.darkpool_net_flow_1h < 0
         )
         if not has_distribution:
-            return False, "No institutional distribution or overhead hedge flow detected"
+            return False, (
+                "No institutional distribution or overhead hedge flow detected "
+                f"(AskSweep={snap.ask_sweep_ratio:.2f}, Put/Call={bear_ratio:.2f}x, "
+                f"DP_1H=${snap.darkpool_net_flow_1h:+,.0f}, DP_Z={snap.darkpool_flow_zscore:+.2f})"
+            )
         return True, (
             f"IVR={snap.iv_rank:.1f}%, Earnings={snap.days_to_earnings}d, "
             f"Bear/Bull={bear_ratio:.2f}x, CallWall=${snap.overhead_call_wall:.0f}, DP_1H=${snap.darkpool_net_flow_1h:,.0f}"

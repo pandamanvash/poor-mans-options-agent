@@ -574,6 +574,14 @@ class TestLiveChainAndWalker(unittest.TestCase):
                         ]
                     },
                 )
+            if "/info" in url:
+                from datetime import date, timedelta
+
+                if "/ORCL/" in url:
+                    ed = (date.today() + timedelta(days=10)).isoformat()
+                else:
+                    ed = (date.today() + timedelta(days=65)).isoformat()
+                return _FakeResp(200, {"data": {"issue_type": "Common Stock", "next_earnings_date": ed}})
             raise AssertionError(f"Unexpected UW GET {url}")
 
         mock_http.get.side_effect = fake_get
@@ -581,9 +589,10 @@ class TestLiveChainAndWalker(unittest.TestCase):
         # Before refresh, static AAPL has negative darkpool flow (-742k)
         self.assertLess(uw.get_flow_snapshot("AAPL").darkpool_net_flow_1h, 0)
 
-        res = uw.refresh_live_flow(tickers=["AAPL", "SPY"])
+        res = uw.refresh_live_flow(tickers=["AAPL", "SPY", "ORCL"])
         self.assertTrue(res["AAPL"])
         self.assertTrue(res["SPY"])
+        self.assertTrue(res["ORCL"])
 
         aapl = uw.get_flow_snapshot("AAPL")
         self.assertAlmostEqual(aapl.iv_rank, 54.0, places=1)
@@ -592,6 +601,10 @@ class TestLiveChainAndWalker(unittest.TestCase):
         self.assertGreater(aapl.ask_sweep_ratio, 0.65)
         bp_ok, _ = uw.validate_bull_put_flow("AAPL", min_iv_rank=42.0)
         self.assertTrue(bp_ok)
+        # ORCL has live earnings in 10 days -> must be blocked by 40-day Earnings Hazard Filter
+        orcl_ok, orcl_reason = uw.validate_bull_put_flow("ORCL", min_iv_rank=42.0)
+        self.assertFalse(orcl_ok)
+        self.assertIn("Earnings hazard", orcl_reason)
 
     @patch("src.mcp_clients.alpaca.httpx.Client")
     def test_defensive_exit_uses_unique_client_order_id_and_market_mleg(self, mock_client_cls: MagicMock) -> None:
