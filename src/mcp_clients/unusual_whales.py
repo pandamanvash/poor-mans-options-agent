@@ -109,7 +109,24 @@ LIVE_UW_SNAPSHOTS: dict[str, FlowSnapshot] = {
 }
 
 
-ETF_TICKERS = {"SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "GLD", "TLT"}
+ETF_TICKERS = {
+    "SPY",
+    "QQQ",
+    "IWM",
+    "DIA",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "GLD",
+    "SLV",
+    "TLT",
+    "SMH",
+    "ARKK",
+    "EEM",
+    "HYG",
+    "USO",
+}
 
 
 class UnusualWhalesClient:

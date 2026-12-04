@@ -396,20 +396,25 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
     # Cloud-native live data refresh (works 100% on Render without local PC/MCPs)
     walked_orders: list[dict[str, Any]] = []
     uw_refresh_status: dict[str, bool] = {}
+    run_full_scan = mode != "monitor_only"
     if alpaca_client._has_live_credentials():
-        tv_client.refresh_live_market_data(tickers=DEFAULT_WATCHLIST)
-        vix_check = tv_client.analyze_vix_regime()
-        is_panic = vix_check.regime == VixRegime.REGIME_4_PANIC_BACKWARDATION
-        uw_refresh_status = uw_client.refresh_live_flow(tickers=DEFAULT_WATCHLIST)
-        alpaca_client.scan_live_option_chains(
-            tickers=DEFAULT_WATCHLIST,
-            panic_regime=is_panic,
-        )
-        uw_client.seed_from_option_candidates(
-            spread_candidates=alpaca_client.spread_candidates,
-            vix_price=tv_client.get_vix_snapshot().vix_price,
-            technical_structures=tv_client._structures,
-        )
+        if run_full_scan:
+            tv_client.refresh_live_market_data(tickers=DEFAULT_WATCHLIST)
+            vix_check = tv_client.analyze_vix_regime()
+            is_panic = vix_check.regime == VixRegime.REGIME_4_PANIC_BACKWARDATION
+            uw_refresh_status = uw_client.refresh_live_flow(tickers=DEFAULT_WATCHLIST)
+            alpaca_client.scan_live_option_chains(
+                tickers=DEFAULT_WATCHLIST,
+                panic_regime=is_panic,
+            )
+            uw_client.seed_from_option_candidates(
+                spread_candidates=alpaca_client.spread_candidates,
+                vix_price=tv_client.get_vix_snapshot().vix_price,
+                technical_structures=tv_client._structures,
+            )
+        else:
+            # Fast 60s monitor tick: only refresh VIX + open-position technicals (zero UW/chain spam)
+            tv_client.refresh_live_market_data(tickers=())
         walked_orders = alpaca_client.walk_open_live_orders(step_decrement=0.02)
     exec_broker_client: AlpacaPaperClient | RobinhoodClient = (
         alpaca_client
@@ -428,8 +433,23 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
 
     today_str = datetime.now(timezone.utc).date().isoformat()
     with get_db_session(make_session) as session:
-        screen_res = screener.run_pipeline(session=session, trade_date=today_str)
-        intents = session.query(ExecutionIntent).filter(ExecutionIntent.status == "QUEUED").all()
+        if run_full_scan:
+            screen_res = screener.run_pipeline(session=session, trade_date=today_str)
+        else:
+            vix_analysis = tv_client.analyze_vix_regime()
+            screen_res = {
+                "vix_regime": vix_analysis.regime.value,
+                "vix_summary": vix_analysis.summary,
+                "term_structure_ratio": vix_analysis.term_structure_ratio,
+                "queued_intents_count": 0,
+                "queued_intents": [],
+                "rejected_candidates": [],
+            }
+        intents = (
+            session.query(ExecutionIntent).filter(ExecutionIntent.status == "QUEUED").all()
+            if run_full_scan
+            else []
+        )
         filled_trades: list[dict[str, Any]] = []
         for intent in intents:
             tr = exec_worker.execute_queued_intent(

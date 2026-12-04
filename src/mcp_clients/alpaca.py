@@ -16,16 +16,39 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ALPACA_PAPER_ACCOUNT = "PA35XZXE8ZZE"
 DEFAULT_WATCHLIST: tuple[str, ...] = (
+    # Broad, Macro & Sector ETFs (10)
     "SPY",
     "QQQ",
     "IWM",
-    "AMZN",
-    "AAPL",
-    "TSLA",
-    "META",
+    "DIA",
+    "GLD",
+    "SLV",
+    "TLT",
+    "XLE",
+    "XLF",
+    "SMH",
+    # Mega-Cap Tech, AI & Semiconductors (10)
     "NVDA",
     "AMD",
+    "AAPL",
     "MSFT",
+    "AMZN",
+    "META",
+    "GOOGL",
+    "TSLA",
+    "AVGO",
+    "NFLX",
+    # High-IV Liquid Growth, Cloud & Blue-Chip Movers (10)
+    "PLTR",
+    "COIN",
+    "MSTR",
+    "MU",
+    "CRM",
+    "ORCL",
+    "JPM",
+    "GS",
+    "UNH",
+    "BA",
 )
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 

@@ -400,7 +400,8 @@ def main() -> None:
     print("[UnifiedOptionsWorker] Starting combined Execution + Position Monitor loop...")
     tick = 0
     while True:
-        summary = run_scheduled_paper_cycle(mode="monitor_and_screen")
+        cycle_mode = "monitor_and_screen" if (tick % 10 == 0) else "monitor_only"
+        summary = run_scheduled_paper_cycle(mode=cycle_mode)
         active = summary.get("paper_trades_active", [])
         decisions = summary.get("monitor_decisions", [])
         min_interval = min(
