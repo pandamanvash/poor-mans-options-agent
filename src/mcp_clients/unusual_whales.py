@@ -433,7 +433,7 @@ class UnusualWhalesClient:
         if snap.iv_rank < min_iv_rank:
             return False, f"IV Rank {snap.iv_rank:.1f}% < {min_iv_rank:.1f}%"
         prem_ratio = snap.bullish_premium / max(1.0, snap.bearish_premium)
-        has_bullish_flow = snap.ask_sweep_ratio >= 0.65 or prem_ratio >= 1.08
+        has_bullish_flow = snap.ask_sweep_ratio >= 0.52 or prem_ratio >= 1.02
         has_non_negative_dp = snap.darkpool_net_flow_1h >= 0.0
         if not (has_bullish_flow and has_non_negative_dp):
             return False, (
@@ -454,8 +454,8 @@ class UnusualWhalesClient:
             return False, f"IV Rank {snap.iv_rank:.1f}% < {min_iv_rank:.1f}%"
         bear_ratio = snap.bearish_premium / max(1.0, snap.bullish_premium)
         has_distribution = (
-            snap.ask_sweep_ratio >= 0.65
-            or bear_ratio >= 1.08
+            snap.ask_sweep_ratio >= 0.52
+            or bear_ratio >= 1.02
             or snap.darkpool_net_flow_1h < 0
         )
         if not has_distribution:

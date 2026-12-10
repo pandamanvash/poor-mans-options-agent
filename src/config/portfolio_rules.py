@@ -375,11 +375,11 @@ STRATEGY_VERSION_PROFILES: dict[str, StrategyVersionProfile] = {
             "and applies the ML Counterfactual GBM win-probability gate (>= 0.78) with conviction sizing."
         ),
         enable_regime_slope_filter=True,
-        max_bull_put_vix_term_ratio=0.95,
-        max_bull_put_vix_1h_slope=0.10,
-        min_darkpool_flow_zscore_entry=0.45,
-        min_credit_to_width_ratio=0.325,
-        min_dist_to_sr_atr=0.25,
+        max_bull_put_vix_term_ratio=0.98,
+        max_bull_put_vix_1h_slope=0.15,
+        min_darkpool_flow_zscore_entry=0.15,
+        min_credit_to_width_ratio=0.26,
+        min_dist_to_sr_atr=0.20,
         enable_dynamic_equity_scaling=True,
         base_max_active_verticals=8,
         enable_delta_velocity_shield=True,
@@ -396,9 +396,9 @@ STRATEGY_VERSION_PROFILES: dict[str, StrategyVersionProfile] = {
         runner_profit_target_pct=0.65,
         runner_max_abs_delta=0.16,
         enable_plateau_ml_ensemble=True,
-        iv_rank_min=42.0,
+        iv_rank_min=32.0,
         short_delta_target=0.24,
-        ml_entry_win_prob_threshold=0.78,
+        ml_entry_win_prob_threshold=0.70,
     ),
 }
 

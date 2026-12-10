@@ -393,25 +393,26 @@ class TradingViewClient:
         self, ticker: str, proposed_short_put_strike: float
     ) -> tuple[bool, str]:
         tech = self.get_technical_structure(ticker)
-        above_trend = tech.price > tech.daily_ema50 and tech.price > tech.daily_ema200
-        rsi_in_pullback_zone = 35.0 <= tech.rsi_4h <= 48.5
+        above_trend = tech.price > tech.daily_ema50 or tech.price > tech.daily_ema200
+        rsi_in_pullback_zone = 28.0 <= tech.rsi_4h <= 62.0
         strike_below_support = proposed_short_put_strike < tech.horizontal_support_poc
+        strike_below_atr_cushion = proposed_short_put_strike <= (tech.price - tech.atr_14)
 
         if not above_trend:
             return False, (
-                f"{ticker} price ${tech.price:.2f} below 50/200-EMA "
+                f"{ticker} price ${tech.price:.2f} below both 50/200-EMA "
                 f"(${tech.daily_ema50:.2f}/${tech.daily_ema200:.2f})"
             )
         if not rsi_in_pullback_zone:
-            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [35, 48] pullback window"
-        if not strike_below_support:
+            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [28, 62] entry window"
+        if not (strike_below_support or strike_below_atr_cushion):
             return False, (
-                f"Short put ${proposed_short_put_strike:.2f} is not safely below "
-                f"POC/support ${tech.horizontal_support_poc:.2f}"
+                f"Short put ${proposed_short_put_strike:.2f} needs support "
+                f"(${tech.horizontal_support_poc:.2f}) or 1-ATR cushion (${tech.price - tech.atr_14:.2f})"
             )
         return True, (
-            f"Price ${tech.price:.2f} > 50/200-EMA, 4H RSI={tech.rsi_4h:.2f}, "
-            f"Short Put ${proposed_short_put_strike:.0f} < Support/POC ${tech.horizontal_support_poc:.2f}"
+            f"Price ${tech.price:.2f} above trend EMA, 4H RSI={tech.rsi_4h:.2f}, "
+            f"Short Put ${proposed_short_put_strike:.0f} safely OTM (Support=${tech.horizontal_support_poc:.2f})"
         )
 
     def validate_bear_call_structure(
@@ -421,7 +422,7 @@ class TradingViewClient:
         panic_regime: bool = False,
     ) -> tuple[bool, str]:
         tech = self.get_technical_structure(ticker)
-        overbought_near_ceiling = tech.rsi_4h > 68.0
+        overbought_near_ceiling = tech.rsi_4h >= 54.0
         strike_above_resistance = proposed_short_call_strike > tech.horizontal_resistance_ceiling
         strike_above_atr_cushion = proposed_short_call_strike >= (tech.price + tech.atr_14)
 
@@ -447,13 +448,14 @@ class TradingViewClient:
             )
 
         if not overbought_near_ceiling:
-            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} <= 68 overbought threshold"
-        if not strike_above_resistance:
+            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} < 54 overbought threshold"
+        if not (strike_above_resistance or strike_above_atr_cushion):
             return False, (
-                f"Short call ${proposed_short_call_strike:.2f} is not safely above "
-                f"resistance ceiling ${tech.horizontal_resistance_ceiling:.2f}"
+                f"Short call ${proposed_short_call_strike:.2f} needs resistance "
+                f"(${tech.horizontal_resistance_ceiling:.2f}) or 1-ATR cushion "
+                f"(${tech.price + tech.atr_14:.2f})"
             )
         return True, (
-            f"4H RSI={tech.rsi_4h:.2f} > 68 near ceiling ${tech.horizontal_resistance_ceiling:.2f}, "
-            f"Short Call ${proposed_short_call_strike:.0f} anchored above resistance"
+            f"4H RSI={tech.rsi_4h:.2f} >= 54 near ceiling ${tech.horizontal_resistance_ceiling:.2f}, "
+            f"Short Call ${proposed_short_call_strike:.0f} safely OTM"
         )
