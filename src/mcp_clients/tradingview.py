@@ -121,6 +121,7 @@ class TechnicalStructure:
     horizontal_support_poc: float
     horizontal_resistance_ceiling: float
     last_1h_close: float
+    daily_ema20: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -357,6 +358,7 @@ class TradingViewClient:
                 hc = hourly["close"]
                 if len(dc) >= 50 and len(hc) >= 20:
                     price = round(hc[-1], 2)
+                    ema20 = _compute_ema(dc, 20)
                     ema50 = _compute_ema(dc, 50)
                     ema200 = _compute_ema(dc, min(200, len(dc)))
                     rsi_4h = _compute_rsi(_aggregate_4h_closes(hc), 14)
@@ -373,6 +375,7 @@ class TradingViewClient:
                         horizontal_support_poc=support_poc,
                         horizontal_resistance_ceiling=resistance_ceil,
                         last_1h_close=price,
+                        daily_ema20=round(ema20, 2),
                     )
                     status[sym.upper()] = True
             except Exception as exc:
@@ -389,30 +392,59 @@ class TradingViewClient:
             raise KeyError(f"No TradingView structure found for {symbol}")
         return self._structures[symbol]
 
+    def is_bearish_market_regime(self) -> bool:
+        """
+        R4 Regime Tilt: Returns True when VIX >= 20.5 or SPY trades below its 20-EMA,
+        shifting priority toward trend-following Bear Calls and requiring stronger leaders for Bull Puts.
+        """
+        if self._vix_snapshot.vix_price >= 20.5:
+            return True
+        spy = self._structures.get("SPY")
+        if spy is not None and spy.daily_ema20 > 0 and spy.price < spy.daily_ema20:
+            return True
+        return False
+
     def validate_bull_put_structure(
-        self, ticker: str, proposed_short_put_strike: float
+        self,
+        ticker: str,
+        proposed_short_put_strike: float,
+        bearish_market: bool = False,
     ) -> tuple[bool, str]:
         tech = self.get_technical_structure(ticker)
-        above_trend = tech.price > tech.daily_ema50 or tech.price > tech.daily_ema200
-        rsi_in_pullback_zone = 28.0 <= tech.rsi_4h <= 62.0
+        ema20 = tech.daily_ema20 if tech.daily_ema20 > 0 else tech.daily_ema50
         strike_below_support = proposed_short_put_strike < tech.horizontal_support_poc
-        strike_below_atr_cushion = proposed_short_put_strike <= (tech.price - tech.atr_14)
+        if bearish_market:
+            # In fearful/bearish tape, only allow Bull Puts on strong leaders with >=1.2 ATR cushion
+            leader_ok = tech.price > ema20 and ema20 >= tech.daily_ema50
+            rsi_ok = 46.0 <= tech.rsi_4h <= 66.0
+            cushion_ok = strike_below_support or proposed_short_put_strike <= (tech.price - 1.2 * tech.atr_14)
+            if not leader_ok:
+                return False, f"{ticker} not a strong leader in bearish regime (price=${tech.price:.2f}, EMA20=${ema20:.2f}, EMA50=${tech.daily_ema50:.2f})"
+            if not rsi_ok:
+                return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [46, 66] bearish-regime Bull Put window"
+            if not cushion_ok:
+                return False, f"Short put ${proposed_short_put_strike:.2f} needs 1.2-ATR cushion (${tech.price - 1.2 * tech.atr_14:.2f})"
+            return True, f"R4 Leader Bull Put: price=${tech.price:.2f} > EMA20/50, 4H RSI={tech.rsi_4h:.2f}, Short Put ${proposed_short_put_strike:.0f}"
+
+        above_trend = tech.price > ema20 or tech.price > tech.daily_ema50 or tech.price > tech.daily_ema200
+        rsi_in_pullback_zone = 32.0 <= tech.rsi_4h <= 68.0
+        strike_below_atr_cushion = proposed_short_put_strike <= (tech.price - 0.9 * tech.atr_14)
 
         if not above_trend:
             return False, (
-                f"{ticker} price ${tech.price:.2f} below both 50/200-EMA "
-                f"(${tech.daily_ema50:.2f}/${tech.daily_ema200:.2f})"
+                f"{ticker} price ${tech.price:.2f} below 20/50/200-EMA "
+                f"(${ema20:.2f}/${tech.daily_ema50:.2f}/${tech.daily_ema200:.2f})"
             )
         if not rsi_in_pullback_zone:
-            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [28, 62] entry window"
+            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [32, 68] entry window"
         if not (strike_below_support or strike_below_atr_cushion):
             return False, (
                 f"Short put ${proposed_short_put_strike:.2f} needs support "
-                f"(${tech.horizontal_support_poc:.2f}) or 1-ATR cushion (${tech.price - tech.atr_14:.2f})"
+                f"(${tech.horizontal_support_poc:.2f}) or 0.9-ATR cushion (${tech.price - 0.9 * tech.atr_14:.2f})"
             )
         return True, (
-            f"Price ${tech.price:.2f} above trend EMA, 4H RSI={tech.rsi_4h:.2f}, "
-            f"Short Put ${proposed_short_put_strike:.0f} safely OTM (Support=${tech.horizontal_support_poc:.2f})"
+            f"R4 Bull Put: Price ${tech.price:.2f} > trend EMA, 4H RSI={tech.rsi_4h:.2f}, "
+            f"Short Put ${proposed_short_put_strike:.0f} safely OTM"
         )
 
     def validate_bear_call_structure(
@@ -420,11 +452,13 @@ class TradingViewClient:
         ticker: str,
         proposed_short_call_strike: float,
         panic_regime: bool = False,
+        bearish_market: bool = False,
     ) -> tuple[bool, str]:
         tech = self.get_technical_structure(ticker)
+        ema20 = tech.daily_ema20 if tech.daily_ema20 > 0 else tech.daily_ema50
         overbought_near_ceiling = tech.rsi_4h >= 54.0
         strike_above_resistance = proposed_short_call_strike > tech.horizontal_resistance_ceiling
-        strike_above_atr_cushion = proposed_short_call_strike >= (tech.price + tech.atr_14)
+        strike_above_atr_cushion = proposed_short_call_strike >= (tech.price + 0.9 * tech.atr_14)
 
         if panic_regime:
             # In Regime 4 Panic/Backwardation, allow Bear Calls on downtrending or relief-bounce
@@ -435,7 +469,7 @@ class TradingViewClient:
                     f"{ticker} in Regime 4 is oversold above 50-EMA "
                     f"(price=${tech.price:.2f}, 4H RSI={tech.rsi_4h:.2f})"
                 )
-            if not (strike_above_resistance or strike_above_atr_cushion):
+            if not (strike_above_resistance or proposed_short_call_strike >= (tech.price + tech.atr_14)):
                 return False, (
                     f"Short call ${proposed_short_call_strike:.2f} needs resistance "
                     f"(${tech.horizontal_resistance_ceiling:.2f}) or 1-ATR cushion "
@@ -447,13 +481,22 @@ class TradingViewClient:
                 f"(Res=${tech.horizontal_resistance_ceiling:.2f}, ATR=${tech.atr_14:.2f})"
             )
 
+        if bearish_market:
+            # R4 Regime-Tilted Bear Call: allow weak tickers below EMA20 (RSI 28-62) with >=0.9 ATR OTM
+            weak_trend = (tech.price < ema20 or tech.price < tech.daily_ema50) and (28.0 <= tech.rsi_4h <= 62.0)
+            if not (weak_trend or overbought_near_ceiling):
+                return False, f"{ticker} not weak/overbought for Bear Call (price=${tech.price:.2f}, EMA20=${ema20:.2f}, 4H RSI={tech.rsi_4h:.2f})"
+            if not (strike_above_resistance or strike_above_atr_cushion):
+                return False, f"Short call ${proposed_short_call_strike:.2f} needs resistance (${tech.horizontal_resistance_ceiling:.2f}) or 0.9-ATR cushion (${tech.price + 0.9 * tech.atr_14:.2f})"
+            return True, f"R4 Bear Call (Bearish Regime): price=${tech.price:.2f} < EMA20=${ema20:.2f}, 4H RSI={tech.rsi_4h:.2f}, Short Call ${proposed_short_call_strike:.0f}"
+
         if not overbought_near_ceiling:
             return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} < 54 overbought threshold"
         if not (strike_above_resistance or strike_above_atr_cushion):
             return False, (
                 f"Short call ${proposed_short_call_strike:.2f} needs resistance "
-                f"(${tech.horizontal_resistance_ceiling:.2f}) or 1-ATR cushion "
-                f"(${tech.price + tech.atr_14:.2f})"
+                f"(${tech.horizontal_resistance_ceiling:.2f}) or 0.9-ATR cushion "
+                f"(${tech.price + 0.9 * tech.atr_14:.2f})"
             )
         return True, (
             f"4H RSI={tech.rsi_4h:.2f} >= 54 near ceiling ${tech.horizontal_resistance_ceiling:.2f}, "

@@ -66,10 +66,12 @@ class ScreenerJob:
         vix_snapshot = self.tv.get_vix_snapshot()
         vix_analysis = self.tv.analyze_vix_regime()
         panic_regime = vix_analysis.regime == VixRegime.REGIME_4_PANIC_BACKWARDATION
+        bearish_market = self.tv.is_bearish_market_regime()
+        # Align single-leg spread cap with scan_live_option_chains ($0.85 normal / $1.00 panic)
         effective_max_spread = (
-            0.25
+            1.00
             if (panic_regime or vix_snapshot.vix_price > 25.0)
-            else PORTFOLIO_CONSTRAINTS.max_bid_ask_spread_usd
+            else 0.85
         )
 
         portfolio = self.rh.get_portfolio_summary()
@@ -88,7 +90,7 @@ class ScreenerJob:
             )
             .count()
         )
-        slots_available = max(0, max_vertical_slots - open_verticals)
+        slots_available = min(max(0, max_vertical_slots - open_verticals), 2)
 
         queued_intents: list[ExecutionIntent] = []
         rejected_candidates: list[dict[str, str]] = []
@@ -175,11 +177,16 @@ class ScreenerJob:
             try:
                 if strategy == "BULL_PUT_SPREAD":
                     tv_ok, tv_reason = self.tv.validate_bull_put_structure(
-                        ticker, candidate.short_leg.strike_price
+                        ticker,
+                        candidate.short_leg.strike_price,
+                        bearish_market=bearish_market,
                     )
                 else:
                     tv_ok, tv_reason = self.tv.validate_bear_call_structure(
-                        ticker, candidate.short_leg.strike_price, panic_regime=panic_regime
+                        ticker,
+                        candidate.short_leg.strike_price,
+                        panic_regime=panic_regime,
+                        bearish_market=bearish_market,
                     )
             except KeyError as exc:
                 rejected_candidates.append({"key": key, "reason": f"TV Data Missing: {exc}"})

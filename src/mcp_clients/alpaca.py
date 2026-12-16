@@ -383,14 +383,14 @@ class AlpacaPaperClient:
         self,
         tickers: Sequence[str] | None = None,
         min_dte: int = 21,
-        max_dte: int = 55,
+        max_dte: int = 45,
         preferred_widths: Sequence[float] = (5.0, 10.0),
-        target_delta_min: float = 0.18,
-        target_delta_max: float = 0.30,
+        target_delta_min: float = 0.15,
+        target_delta_max: float = 0.26,
         panic_regime: bool = False,
         reference_date: date | None = None,
         max_single_leg_spread: float = 0.85,
-        min_natural_credit_ratio: float = 0.15,
+        min_natural_credit_ratio: float = 0.12,
     ) -> dict[str, SpreadCandidateQuote]:
         """
         Dynamic Cloud-Native Option Chain Scanner:
@@ -442,7 +442,7 @@ class AlpacaPaperClient:
                     exp_pool = monthly_exps if monthly_exps else list(by_exp.keys())
                     best_exp = min(
                         exp_pool,
-                        key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - today).days - 35),
+                        key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - today).days - 28),
                     )
                     dte = max(1, (datetime.strptime(best_exp, "%Y-%m-%d").date() - today).days)
                     exp_contracts = by_exp[best_exp]
@@ -501,10 +501,10 @@ class AlpacaPaperClient:
                         ("put", "BULL_PUT_SPREAD", "BULL_PUT"),
                         ("call", "BEAR_CALL_SPREAD", "BEAR_CALL"),
                     ):
-                        # In Regime 4 panic, target lower-delta puts (0.12-0.18); normal 0.18-0.30
+                        # In Regime 4 panic, target lower-delta puts (0.12-0.18); R4 normal targets 0.20 delta
                         d_min = 0.12 if (panic_regime and opt_type == "put") else target_delta_min
                         d_max = 0.18 if (panic_regime and opt_type == "put") else target_delta_max
-                        d_target = 0.15 if (panic_regime and opt_type == "put") else 0.24
+                        d_target = 0.15 if (panic_regime and opt_type == "put") else 0.20
 
                         chain = legs_by_type[opt_type]
                         short_candidates = [

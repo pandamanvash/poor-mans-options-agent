@@ -433,17 +433,21 @@ class UnusualWhalesClient:
         if snap.iv_rank < min_iv_rank:
             return False, f"IV Rank {snap.iv_rank:.1f}% < {min_iv_rank:.1f}%"
         prem_ratio = snap.bullish_premium / max(1.0, snap.bearish_premium)
-        has_bullish_flow = snap.ask_sweep_ratio >= 0.52 or prem_ratio >= 1.02
-        has_non_negative_dp = snap.darkpool_net_flow_1h >= 0.0
-        if not (has_bullish_flow and has_non_negative_dp):
+        # R4 Soft Counter-Flow Veto: allow neutral/mild flow; only veto strong bearish institutional selling
+        strong_counter_flow = (
+            snap.darkpool_flow_zscore < -0.50
+            and snap.ask_sweep_ratio < 0.52
+            and prem_ratio < 1.02
+        )
+        if strong_counter_flow:
             return False, (
-                "Institutional flow or dark pool accumulation not confirmed "
+                "Strong bearish counter-flow veto "
                 f"(AskSweep={snap.ask_sweep_ratio:.2f}, Call/Put={prem_ratio:.2f}x, "
                 f"DP_1H=${snap.darkpool_net_flow_1h:+,.0f}, DP_Z={snap.darkpool_flow_zscore:+.2f})"
             )
         return True, (
             f"IVR={snap.iv_rank:.1f}%, Earnings={snap.days_to_earnings}d, "
-            f"AskSweepRatio={snap.ask_sweep_ratio:.2f}, Bull/Bear={prem_ratio:.2f}x, DP_1H=+${snap.darkpool_net_flow_1h:,.0f}"
+            f"AskSweepRatio={snap.ask_sweep_ratio:.2f}, Bull/Bear={prem_ratio:.2f}x, DP_1H=${snap.darkpool_net_flow_1h:+,.0f}"
         )
 
     def validate_bear_call_flow(self, ticker: str, min_iv_rank: float = 40.0) -> tuple[bool, str]:
@@ -453,14 +457,15 @@ class UnusualWhalesClient:
         if snap.iv_rank < min_iv_rank:
             return False, f"IV Rank {snap.iv_rank:.1f}% < {min_iv_rank:.1f}%"
         bear_ratio = snap.bearish_premium / max(1.0, snap.bullish_premium)
-        has_distribution = (
-            snap.ask_sweep_ratio >= 0.52
-            or bear_ratio >= 1.02
-            or snap.darkpool_net_flow_1h < 0
+        # R4 Soft Counter-Flow Veto: only veto strong bullish dark-pool accumulation against a Bear Call
+        strong_counter_flow = (
+            snap.darkpool_flow_zscore > 0.50
+            and snap.ask_sweep_ratio < 0.52
+            and bear_ratio < 1.02
         )
-        if not has_distribution:
+        if strong_counter_flow:
             return False, (
-                "No institutional distribution or overhead hedge flow detected "
+                "Strong bullish counter-flow veto "
                 f"(AskSweep={snap.ask_sweep_ratio:.2f}, Put/Call={bear_ratio:.2f}x, "
                 f"DP_1H=${snap.darkpool_net_flow_1h:+,.0f}, DP_Z={snap.darkpool_flow_zscore:+.2f})"
             )
