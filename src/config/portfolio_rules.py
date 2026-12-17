@@ -635,12 +635,17 @@ def scale_vertical_contracts(
     if spread_width <= credit_per_contract:
         raise ValueError("spread_width must exceed credit_per_contract")
 
+    profile = get_strategy_profile(version)
     tier = get_equity_tier_profile(account_value=account_value, version=version)
     effective_profit_target = (
         min_profit_target_usd
         if min_profit_target_usd is not None
         else tier.min_expected_profit_target_usd
     )
+    # For R4 lower-delta spreads (18-28% credit/width), keep profit target at $100 floor
+    # so we size cleanly at 2-3 contracts instead of over-sizing into the 40% cash floor.
+    if min_profit_target_usd is None and (credit_per_contract / spread_width) < 0.28:
+        effective_profit_target = min(effective_profit_target, 100.0)
 
     profit_per_contract_at_50pct = 0.50 * credit_per_contract * 100.0
     required_contracts = max(
@@ -649,7 +654,6 @@ def scale_vertical_contracts(
     )
 
     # Conviction sizing boost in v5 when P(Win|x) >= 0.88 and account_value >= $6,500
-    profile = get_strategy_profile(version)
     if (
         profile.enable_plateau_ml_ensemble
         and ml_win_prob is not None
@@ -658,10 +662,10 @@ def scale_vertical_contracts(
     ):
         required_contracts += 1
 
-    # Check 1/3 width rule (accept >= $1.55 on $5 width as specified in Section 3.3)
+    # Check active profile credit/width floor (0.18 in R4 vs 0.31 in legacy v0)
     meets_one_third = (
         credit_per_contract / spread_width
-    ) >= PORTFOLIO_CONSTRAINTS.min_credit_to_width_ratio
+    ) >= profile.min_credit_to_width_ratio
 
     total_credit = round(credit_per_contract * 100.0 * required_contracts, 2)
     expected_50pct_profit = calculate_expected_50pct_profit(credit_per_contract, required_contracts)

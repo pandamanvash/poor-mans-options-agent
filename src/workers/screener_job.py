@@ -324,7 +324,7 @@ class ScreenerJob:
             if max_bid_ask_spread_usd is not None
             else PORTFOLIO_CONSTRAINTS.max_bid_ask_spread_usd
         )
-        if candidate.net_bid_ask_spread > spread_cap:
+        if candidate.net_bid_ask_spread > (spread_cap * 2.0):
             return None
 
         # Pre-trade natural-credit & single-leg spread viability check (prevents unfillable illiquid chains)
@@ -335,7 +335,7 @@ class ScreenerJob:
         ):
             return None
         natural_credit = round(candidate.short_leg.bid - candidate.long_leg.ask, 2)
-        if natural_credit < round(candidate.spread_width * 0.15, 2):
+        if natural_credit < round(candidate.spread_width * 0.12, 2):
             return None
 
         try:
