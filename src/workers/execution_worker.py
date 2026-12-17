@@ -144,6 +144,10 @@ class ExecutionWorker:
             if not semi_auto_approved:
                 return None
 
+        # Market-hours safety gate: never submit live option entry orders when US options market is closed
+        if hasattr(self.rh, "is_market_open") and not self.rh.is_market_open():
+            return None
+
         # Submit initial multi-leg limit order at mid_price
         current_limit = round(intent.mid_credit, 2)
         order = self.rh.submit_limit_order(
@@ -160,6 +164,12 @@ class ExecutionWorker:
                 "long_strike": intent.long_strike,
             },
         )
+        # If live Alpaca rejected the order (e.g. closed market / 422), do NOT simulate fill or spam Discord
+        if order.metadata.get("live_submission_ok") is False:
+            intent.status = "REJECTED_BROKER"
+            session.flush()
+            return None
+
         strikes_label = f"${intent.short_strike:g}/${intent.long_strike:g}"
         self.notifier.notify_order_submitted(
             ticker=intent.ticker,
@@ -171,6 +181,16 @@ class ExecutionWorker:
             order_type="ENTRY_LIMIT",
             order_id=order.order_id,
         )
+
+        # In live Alpaca Paper mode, entry orders rest & fill asynchronously (walked by walk_open_live_orders
+        # and alerted on real fills by _dispatch_live_order_alerts). Do not simulate instant fills.
+        is_live_broker = bool(
+            hasattr(self.rh, "_has_live_credentials") and self.rh._has_live_credentials()
+        )
+        if is_live_broker:
+            intent.status = "SUBMITTED_LIVE"
+            session.flush()
+            return None
 
         # Smart Mid-Price Limit Walker (up to 4 steps)
         max_steps = 4

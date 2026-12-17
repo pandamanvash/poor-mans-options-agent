@@ -396,7 +396,12 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
     # Cloud-native live data refresh (works 100% on Render without local PC/MCPs)
     walked_orders: list[dict[str, Any]] = []
     uw_refresh_status: dict[str, bool] = {}
-    run_full_scan = mode != "monitor_only"
+    market_is_open = alpaca_client.is_market_open()
+    # Only run background 10-min full scans during live US options hours (explicit cron/friday runs still scan for telemetry)
+    run_full_scan = (
+        mode != "monitor_only"
+        and not (mode == "monitor_and_screen" and not market_is_open)
+    )
     if alpaca_client._has_live_credentials():
         if run_full_scan:
             tv_client.refresh_live_market_data(tickers=DEFAULT_WATCHLIST)
@@ -447,7 +452,7 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
             }
         intents = (
             session.query(ExecutionIntent).filter(ExecutionIntent.status == "QUEUED").all()
-            if run_full_scan
+            if (run_full_scan and market_is_open)
             else []
         )
         filled_trades: list[dict[str, Any]] = []

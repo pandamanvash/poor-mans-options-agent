@@ -55,7 +55,7 @@ class TestAlpacaClient(unittest.TestCase):
 
     def test_execution_worker_routes_paper_spreads_to_alpaca_client(self):
         session = LightweightSession()
-        alpaca = AlpacaPaperClient()
+        alpaca = AlpacaPaperClient(api_key="", secret_key="")
         self.assertEqual(alpaca.get_portfolio_summary()["account_number"], DEFAULT_ALPACA_PAPER_ACCOUNT)
 
         worker = ExecutionWorker(rh_client=alpaca, execution_mode=ExecutionMode.PAPER)  # type: ignore[arg-type]
