@@ -203,24 +203,40 @@ class ScreenerJob:
                     / max(0.01, tech.atr_14),
                     4,
                 )
+                spot_otm_atr = round(
+                    (tech.price - candidate.short_leg.strike_price) / max(0.01, tech.atr_14),
+                    4,
+                )
             else:
                 dist_to_sr_atr = round(
                     (candidate.short_leg.strike_price - tech.horizontal_resistance_ceiling)
                     / max(0.01, tech.atr_14),
                     4,
                 )
+                spot_otm_atr = round(
+                    (candidate.short_leg.strike_price - tech.price) / max(0.01, tech.atr_14),
+                    4,
+                )
+
+            # In R4/v5, allow a safe >=0.9 ATR OTM cushion from current spot to satisfy the structural
+            # buffer so downtrending Bear Calls (far below old 20d highs) are not falsely blocked.
+            effective_buffer_atr = (
+                max(dist_to_sr_atr, round(spot_otm_atr - 0.90, 4))
+                if profile.enable_plateau_ml_ensemble
+                else dist_to_sr_atr
+            )
 
             if (
                 profile.enable_regime_slope_filter
                 and not panic_regime
-                and dist_to_sr_atr < profile.min_dist_to_sr_atr
+                and effective_buffer_atr < profile.min_dist_to_sr_atr
             ):
                 rejected_candidates.append(
                     {
                         "key": key,
                         "reason": (
                             f"Loop 1 Structural Buffer Guard ({active_version}): "
-                            f"dist_to_sr_atr={dist_to_sr_atr:.2f} < {profile.min_dist_to_sr_atr:.2f} ATR"
+                            f"dist_to_sr_atr={effective_buffer_atr:.2f} < {profile.min_dist_to_sr_atr:.2f} ATR"
                         ),
                     }
                 )
@@ -236,7 +252,7 @@ class ScreenerJob:
                 vix_1h_slope=vix_snapshot.vix_1h_slope,
                 uw_darkpool_zscore=aligned_dp_zscore,
                 uw_sweep_ratio=flow_snap.ask_sweep_ratio,
-                dist_to_sr_atr=dist_to_sr_atr,
+                dist_to_sr_atr=effective_buffer_atr,
                 version=active_version,
                 vix_4h_rsi=vix_snapshot.vix_4h_rsi,
                 dte=candidate.dte,

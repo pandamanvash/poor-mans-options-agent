@@ -516,7 +516,13 @@ class AlpacaPaperClient:
                         for short_leg in short_candidates:
                             if short_leg.bid_ask_spread > effective_leg_spread_cap:
                                 continue
-                            for width in preferred_widths:
+                            # Support $2.50 widths for sub-$100 liquid tickers (SLV, XLF, XLE, TLT, PLTR, COIN, MU)
+                            widths_for_leg = (
+                                (2.5, *preferred_widths)
+                                if (short_leg.strike_price < 100.0 and 2.5 not in preferred_widths)
+                                else preferred_widths
+                            )
+                            for width in widths_for_leg:
                                 long_strike = (
                                     round(short_leg.strike_price - width, 2)
                                     if opt_type == "put"
