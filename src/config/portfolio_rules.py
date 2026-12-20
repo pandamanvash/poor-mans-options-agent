@@ -662,6 +662,12 @@ def scale_vertical_contracts(
     ):
         required_contracts += 1
 
+    # Sub-$10k single-trade concentration cap: max 2x on R4 lower-credit $5+ spreads, max 3x overall
+    if min_profit_target_usd is None and account_value < 10000.0:
+        is_r4_lower_credit = (credit_per_contract / spread_width) < 0.28 and spread_width >= 5.0
+        max_contracts_cap = 2 if is_r4_lower_credit else 3
+        required_contracts = min(required_contracts, max_contracts_cap)
+
     # Check active profile credit/width floor (0.18 in R4 vs 0.31 in legacy v0)
     meets_one_third = (
         credit_per_contract / spread_width

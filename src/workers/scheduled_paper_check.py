@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.config.portfolio_rules import get_strategy_profile
 from src.config.settings import ExecutionMode, settings
 from src.db.models import ExecutionIntent, Trade
 from src.db.session import LightweightSession, _build_engine, get_db_session, init_db
@@ -253,7 +254,8 @@ def _sync_live_alpaca_positions_to_session(
         contracts = abs(short_leg["qty"])
         entry_credit = round(max(0.05, short_leg["avg_entry_price"] - long_leg["avg_entry_price"]), 2)
         spread_mark = round(max(0.01, short_leg["current_price"] - long_leg["current_price"]), 2)
-        target_close = round(entry_credit * 0.50, 2)
+        tp_pct = get_strategy_profile().standard_profit_target_pct
+        target_close = round(entry_credit * (1.0 - tp_pct), 2)
         width = abs(short_leg["strike"] - long_leg["strike"])
         collateral = round(max(0.0, (width - entry_credit) * 100.0 * contracts), 2)
 
@@ -378,7 +380,11 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
     and logs telemetry to data/paper_live_ledger.jsonl and reports/latest_paper_status.md.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
-    db_url = "sqlite:///./data/options_agent_paper.db"
+    db_url = (
+        settings.database_url
+        if settings.database_url.startswith(("postgres://", "postgresql://"))
+        else "sqlite:///./data/options_agent_paper.db"
+    )
     sim_engine = _build_engine(db_url)
     init_db(sim_engine)
 
@@ -437,9 +443,35 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
     )
 
     today_str = datetime.now(timezone.utc).date().isoformat()
+    live_positions = alpaca_client.fetch_live_positions() if alpaca_client._has_live_credentials() else []
+    live_open_orders = (
+        alpaca_client.fetch_live_orders(status="open", limit=25)
+        if alpaca_client._has_live_credentials()
+        else []
+    )
+    # Build active (ticker, strategy) set from live Alpaca positions + open entry orders to block duplicate stacking
+    import re as _re
+
+    _occ_re = _re.compile(r"^([A-Z]+)(\d{6})([CP])(\d{8})$")
+    live_active_pairs: set[tuple[str, str]] = set()
+    for pos in live_positions:
+        m = _occ_re.match(str(pos.get("symbol") or "").upper())
+        if m:
+            live_active_pairs.add((m.group(1), "BULL_PUT_SPREAD" if m.group(3) == "P" else "BEAR_CALL_SPREAD"))
+    for ord_row in live_open_orders:
+        for leg in (ord_row.get("legs") or []):
+            if str(leg.get("position_intent") or "").lower() == "sell_to_open":
+                m = _occ_re.match(str(leg.get("symbol") or "").upper())
+                if m:
+                    live_active_pairs.add((m.group(1), "BULL_PUT_SPREAD" if m.group(3) == "P" else "BEAR_CALL_SPREAD"))
+
     with get_db_session(make_session) as session:
         if run_full_scan:
-            screen_res = screener.run_pipeline(session=session, trade_date=today_str)
+            screen_res = screener.run_pipeline(
+                session=session,
+                trade_date=today_str,
+                open_ticker_strategies=live_active_pairs,
+            )
         else:
             vix_analysis = tv_client.analyze_vix_regime()
             screen_res = {
@@ -478,12 +510,6 @@ def run_scheduled_paper_cycle(mode: str = "monitor_and_screen") -> dict[str, Any
                 )
 
         notifier = Notifier()
-        live_positions = alpaca_client.fetch_live_positions() if alpaca_client._has_live_credentials() else []
-        live_open_orders = (
-            alpaca_client.fetch_live_orders(status="open", limit=25)
-            if alpaca_client._has_live_credentials()
-            else []
-        )
         if alpaca_client._has_live_credentials() and live_positions:
             _sync_live_alpaca_positions_to_session(
                 session=session,

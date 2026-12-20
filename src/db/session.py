@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any, Callable, Generator, Type, TypeVar
 
 from src.config.settings import settings
 
+logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
@@ -59,15 +61,64 @@ class LightweightSession:
 
     def flush(self) -> None:
         self._sync_to_sqlite_if_file()
+        self._sync_to_postgres_if_pg()
 
     def commit(self) -> None:
         self._sync_to_sqlite_if_file()
+        self._sync_to_postgres_if_pg()
 
     def rollback(self) -> None:
         pass
 
     def close(self) -> None:
         pass
+
+    def _sync_to_postgres_if_pg(self) -> None:
+        if not self.database_url.startswith(("postgres://", "postgresql://")):
+            return
+        try:
+            import psycopg2
+        except ImportError:
+            return
+        pg_url = self.database_url.replace("postgresql+psycopg2://", "postgresql://")
+        if pg_url.startswith("postgres://"):
+            pg_url = "postgresql://" + pg_url[len("postgres://") :]
+        try:
+            conn = psycopg2.connect(pg_url, connect_timeout=5)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS orm_snapshots (
+                            table_name TEXT NOT NULL,
+                            record_id TEXT NOT NULL,
+                            payload TEXT NOT NULL,
+                            updated_at TIMESTAMPTZ DEFAULT NOW(),
+                            PRIMARY KEY (table_name, record_id)
+                        )
+                        """
+                    )
+                    for table, items in self._store.items():
+                        for item in items:
+                            rec_key = str(
+                                getattr(item, "idempotency_key", None)
+                                or getattr(item, "id", 0)
+                            )
+                            payload = json.dumps(item.__dict__, default=str)
+                            cur.execute(
+                                """
+                                INSERT INTO orm_snapshots (table_name, record_id, payload, updated_at)
+                                VALUES (%s, %s, %s, NOW())
+                                ON CONFLICT (table_name, record_id)
+                                DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+                                """,
+                                (table, rec_key, payload),
+                            )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.warning("Postgres snapshot sync skipped: %s", exc)
 
     def _sync_to_sqlite_if_file(self) -> None:
         if not self.database_url.startswith("sqlite:///"):
@@ -114,9 +165,54 @@ def SessionLocal() -> LightweightSession:
     return LightweightSession(database_url=engine.database_url, store=engine.store)
 
 
+def _load_from_postgres_if_pg(eng: _EngineHandle) -> None:
+    if not eng.database_url.startswith(("postgres://", "postgresql://")):
+        return
+    try:
+        import psycopg2
+        from src.db.models import PositionStressEvent, Trade
+    except ImportError:
+        return
+    pg_url = eng.database_url.replace("postgresql+psycopg2://", "postgresql://")
+    if pg_url.startswith("postgres://"):
+        pg_url = "postgresql://" + pg_url[len("postgres://") :]
+    model_map = {
+        Trade.__tablename__: Trade,
+        PositionStressEvent.__tablename__: PositionStressEvent,
+    }
+    try:
+        conn = psycopg2.connect(pg_url, connect_timeout=5)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT to_regclass('public.orm_snapshots')"
+                )
+                if cur.fetchone()[0] is None:
+                    return
+                cur.execute(
+                    "SELECT table_name, payload FROM orm_snapshots WHERE table_name IN (%s, %s) ORDER BY updated_at ASC",
+                    (Trade.__tablename__, PositionStressEvent.__tablename__),
+                )
+                for tbl, raw_payload in cur.fetchall():
+                    cls = model_map.get(tbl)
+                    if cls is None:
+                        continue
+                    try:
+                        data = json.loads(raw_payload)
+                        obj = cls(**{k: v for k, v in data.items() if not k.startswith("_")})
+                        eng.store.setdefault(tbl, []).append(obj)
+                    except Exception:
+                        continue
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("Postgres snapshot hydrate skipped: %s", exc)
+
+
 def init_db(target_engine: _EngineHandle | None = None) -> None:
     eng = target_engine or engine
     eng.store.clear()
+    _load_from_postgres_if_pg(eng)
 
 
 @contextmanager

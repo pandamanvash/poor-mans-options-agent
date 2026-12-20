@@ -58,6 +58,7 @@ class ScreenerJob:
         session: Any,
         trade_date: str = "2026-11-16",
         version: str | None = None,
+        open_ticker_strategies: set[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         active_version = (version or self.version).lower().strip()
         profile = get_strategy_profile(active_version)
@@ -82,14 +83,22 @@ class ScreenerJob:
         equity_tier = get_dynamic_equity_tier(account_value=account_value, version=active_version)
         max_vertical_slots = int(equity_tier["max_active_vertical_spreads"])
 
-        open_verticals = (
+        open_trade_rows = (
             session.query(Trade)
             .filter(
                 Trade.status == "OPEN",
                 Trade.strategy.in_(["BULL_PUT_SPREAD", "BEAR_CALL_SPREAD", "IRON_CONDOR"]),
             )
-            .count()
+            .all()
         )
+        open_verticals = len(open_trade_rows)
+        active_ticker_sides: set[tuple[str, str]] = {
+            (str(t.ticker).upper(), str(t.strategy).upper()) for t in open_trade_rows
+        }
+        if open_ticker_strategies:
+            active_ticker_sides.update(
+                (str(tk).upper(), str(st).upper()) for tk, st in open_ticker_strategies
+            )
         slots_available = min(max(0, max_vertical_slots - open_verticals), 2)
 
         queued_intents: list[ExecutionIntent] = []
@@ -101,6 +110,16 @@ class ScreenerJob:
 
             ticker = candidate.ticker
             strategy = candidate.strategy
+
+            # Duplicate-ticker / same-side guard: max 1 open spread per (ticker, strategy)
+            if (ticker.upper(), strategy.upper()) in active_ticker_sides:
+                rejected_candidates.append(
+                    {
+                        "key": key,
+                        "reason": f"Duplicate-ticker guard: already holding or working {ticker.upper()} {strategy}",
+                    }
+                )
+                continue
 
             # Regime eligibility check
             if strategy == "BULL_PUT_SPREAD" and not vix_analysis.allow_bull_put_entry:
