@@ -120,8 +120,14 @@ class PositionMonitorWorker:
             breach_level = pos.tv_sr_level + (atr_buffer * pos.atr_14)
             tv_1h_breach = pos.tv_1h_close > breach_level
 
-        # 1. Hard Structural Stop or Delta Ceiling Breach
-        if tv_1h_breach or abs_delta >= delta_ceiling:
+        # 1. Hard Structural Stop, Delta Ceiling Breach, or Catastrophic 2.0x Credit Loss Cap
+        max_loss_mult = float(self.thresholds.get("max_credit_loss_multiple", 2.0))
+        credit_loss_breach = (
+            pos.entry_credit > 0
+            and max_loss_mult > 0
+            and pos.spread_mark >= round(pos.entry_credit * (1.0 + max_loss_mult), 2)
+        )
+        if tv_1h_breach or abs_delta >= delta_ceiling or credit_loss_breach:
             reasons = []
             if tv_1h_breach:
                 reasons.append(
@@ -129,6 +135,10 @@ class PositionMonitorWorker:
                 )
             if abs_delta >= delta_ceiling:
                 reasons.append(f"Short Delta {abs_delta:.2f} >= ceiling {delta_ceiling:.2f}")
+            if credit_loss_breach:
+                reasons.append(
+                    f"Mark ${pos.spread_mark:.2f} >= {max_loss_mult:.1f}x credit loss cap (${pos.entry_credit * (1.0 + max_loss_mult):.2f})"
+                )
             return MonitorDecision(
                 action="HARD_STOP_EXIT",
                 polling_interval_seconds=polling_interval,

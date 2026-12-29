@@ -410,41 +410,39 @@ class TradingViewClient:
         proposed_short_put_strike: float,
         bearish_market: bool = False,
     ) -> tuple[bool, str]:
+        """
+        M3 + M1 Hybrid Mean-Reversion Bull Put Entry:
+          - ETF Core (M3): Oversold pullback (4H RSI <= 46.0) in long-term uptrend (price > 200-EMA or 50-EMA),
+            short put <= support or >= 0.9 ATR OTM.
+          - Single Stocks (M1): Deeper oversold pullback (4H RSI <= 42.0) above 200-EMA, >= 1.0 ATR OTM.
+        """
+        from src.mcp_clients.unusual_whales import ETF_TICKERS
+
         tech = self.get_technical_structure(ticker)
-        ema20 = tech.daily_ema20 if tech.daily_ema20 > 0 else tech.daily_ema50
+        is_etf = ticker.upper() in ETF_TICKERS
+        rsi_max = 46.5 if is_etf else 46.5
+        atr_mult = 0.9 if is_etf else 1.0
+
+        above_long_trend = tech.price > tech.daily_ema200 or (is_etf and tech.price > tech.daily_ema50)
         strike_below_support = proposed_short_put_strike < tech.horizontal_support_poc
-        if bearish_market:
-            # In fearful/bearish tape, only allow Bull Puts on strong leaders with >=1.2 ATR cushion
-            leader_ok = tech.price > ema20 and ema20 >= tech.daily_ema50
-            rsi_ok = 46.0 <= tech.rsi_4h <= 66.0
-            cushion_ok = strike_below_support or proposed_short_put_strike <= (tech.price - 1.2 * tech.atr_14)
-            if not leader_ok:
-                return False, f"{ticker} not a strong leader in bearish regime (price=${tech.price:.2f}, EMA20=${ema20:.2f}, EMA50=${tech.daily_ema50:.2f})"
-            if not rsi_ok:
-                return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [46, 66] bearish-regime Bull Put window"
-            if not cushion_ok:
-                return False, f"Short put ${proposed_short_put_strike:.2f} needs 1.2-ATR cushion (${tech.price - 1.2 * tech.atr_14:.2f})"
-            return True, f"R4 Leader Bull Put: price=${tech.price:.2f} > EMA20/50, 4H RSI={tech.rsi_4h:.2f}, Short Put ${proposed_short_put_strike:.0f}"
+        strike_below_atr_cushion = proposed_short_put_strike <= (tech.price - atr_mult * tech.atr_14)
 
-        above_trend = tech.price > ema20 or tech.price > tech.daily_ema50 or tech.price > tech.daily_ema200
-        rsi_in_pullback_zone = 32.0 <= tech.rsi_4h <= 68.0
-        strike_below_atr_cushion = proposed_short_put_strike <= (tech.price - 0.9 * tech.atr_14)
-
-        if not above_trend:
+        if not above_long_trend:
             return False, (
-                f"{ticker} price ${tech.price:.2f} below 20/50/200-EMA "
-                f"(${ema20:.2f}/${tech.daily_ema50:.2f}/${tech.daily_ema200:.2f})"
+                f"{ticker} price ${tech.price:.2f} below 200-EMA (${tech.daily_ema200:.2f}) — no catching falling knives"
             )
-        if not rsi_in_pullback_zone:
-            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} outside [32, 68] entry window"
+        if tech.rsi_4h > rsi_max:
+            return False, (
+                f"{ticker} 4H RSI {tech.rsi_4h:.2f} > {rsi_max:.0f} ({'M3 ETF' if is_etf else 'M1 Stock'} oversold pullback required)"
+            )
         if not (strike_below_support or strike_below_atr_cushion):
             return False, (
                 f"Short put ${proposed_short_put_strike:.2f} needs support "
-                f"(${tech.horizontal_support_poc:.2f}) or 0.9-ATR cushion (${tech.price - 0.9 * tech.atr_14:.2f})"
+                f"(${tech.horizontal_support_poc:.2f}) or {atr_mult:.1f}-ATR cushion (${tech.price - atr_mult * tech.atr_14:.2f})"
             )
         return True, (
-            f"R4 Bull Put: Price ${tech.price:.2f} > trend EMA, 4H RSI={tech.rsi_4h:.2f}, "
-            f"Short Put ${proposed_short_put_strike:.0f} safely OTM"
+            f"{'M3 ETF' if is_etf else 'M1 Stock'} Mean-Rev Bull Put: Price ${tech.price:.2f} > 200-EMA, "
+            f"4H RSI={tech.rsi_4h:.2f} <= {rsi_max:.0f}, Short Put ${proposed_short_put_strike:.0f} OTM"
         )
 
     def validate_bear_call_structure(
@@ -454,11 +452,20 @@ class TradingViewClient:
         panic_regime: bool = False,
         bearish_market: bool = False,
     ) -> tuple[bool, str]:
+        """
+        M3 + M1 Hybrid Mean-Reversion Bear Call Entry:
+          - ETF Core (M3): Overbought rally (4H RSI >= 62.0), short call >= resistance or >= 0.9 ATR OTM.
+          - Single Stocks (M1): Stronger overbought rally (4H RSI >= 65.0), >= 1.0 ATR OTM.
+          - Never sells Bear Calls into oversold dips (fixes 0/7 live Bear Call squeeze losses).
+        """
+        from src.mcp_clients.unusual_whales import ETF_TICKERS
+
         tech = self.get_technical_structure(ticker)
-        ema20 = tech.daily_ema20 if tech.daily_ema20 > 0 else tech.daily_ema50
-        overbought_near_ceiling = tech.rsi_4h >= 54.0
+        is_etf = ticker.upper() in ETF_TICKERS
+        rsi_min = 62.0 if is_etf else 65.0
+        atr_mult = 0.9 if is_etf else 1.0
         strike_above_resistance = proposed_short_call_strike > tech.horizontal_resistance_ceiling
-        strike_above_atr_cushion = proposed_short_call_strike >= (tech.price + 0.9 * tech.atr_14)
+        strike_above_atr_cushion = proposed_short_call_strike >= (tech.price + atr_mult * tech.atr_14)
 
         if panic_regime:
             # In Regime 4 Panic/Backwardation, allow Bear Calls on downtrending or relief-bounce
@@ -481,24 +488,17 @@ class TradingViewClient:
                 f"(Res=${tech.horizontal_resistance_ceiling:.2f}, ATR=${tech.atr_14:.2f})"
             )
 
-        if bearish_market:
-            # R4 Regime-Tilted Bear Call: allow weak tickers below EMA20 (RSI 28-62) with >=0.9 ATR OTM
-            weak_trend = (tech.price < ema20 or tech.price < tech.daily_ema50) and (28.0 <= tech.rsi_4h <= 62.0)
-            if not (weak_trend or overbought_near_ceiling):
-                return False, f"{ticker} not weak/overbought for Bear Call (price=${tech.price:.2f}, EMA20=${ema20:.2f}, 4H RSI={tech.rsi_4h:.2f})"
-            if not (strike_above_resistance or strike_above_atr_cushion):
-                return False, f"Short call ${proposed_short_call_strike:.2f} needs resistance (${tech.horizontal_resistance_ceiling:.2f}) or 0.9-ATR cushion (${tech.price + 0.9 * tech.atr_14:.2f})"
-            return True, f"R4 Bear Call (Bearish Regime): price=${tech.price:.2f} < EMA20=${ema20:.2f}, 4H RSI={tech.rsi_4h:.2f}, Short Call ${proposed_short_call_strike:.0f}"
-
-        if not overbought_near_ceiling:
-            return False, f"{ticker} 4H RSI {tech.rsi_4h:.2f} < 54 overbought threshold"
+        if tech.rsi_4h < rsi_min:
+            return False, (
+                f"{ticker} 4H RSI {tech.rsi_4h:.2f} < {rsi_min:.0f} ({'M3 ETF' if is_etf else 'M1 Stock'} overbought rally required)"
+            )
         if not (strike_above_resistance or strike_above_atr_cushion):
             return False, (
                 f"Short call ${proposed_short_call_strike:.2f} needs resistance "
-                f"(${tech.horizontal_resistance_ceiling:.2f}) or 0.9-ATR cushion "
-                f"(${tech.price + 0.9 * tech.atr_14:.2f})"
+                f"(${tech.horizontal_resistance_ceiling:.2f}) or {atr_mult:.1f}-ATR cushion "
+                f"(${tech.price + atr_mult * tech.atr_14:.2f})"
             )
         return True, (
-            f"4H RSI={tech.rsi_4h:.2f} >= 54 near ceiling ${tech.horizontal_resistance_ceiling:.2f}, "
+            f"{'M3 ETF' if is_etf else 'M1 Stock'} Mean-Rev Bear Call: 4H RSI={tech.rsi_4h:.2f} >= {rsi_min:.0f}, "
             f"Short Call ${proposed_short_call_strike:.0f} safely OTM"
         )

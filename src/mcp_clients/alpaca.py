@@ -382,11 +382,11 @@ class AlpacaPaperClient:
     def scan_live_option_chains(
         self,
         tickers: Sequence[str] | None = None,
-        min_dte: int = 21,
-        max_dte: int = 45,
+        min_dte: int = 30,
+        max_dte: int = 55,
         preferred_widths: Sequence[float] = (5.0, 10.0),
         target_delta_min: float = 0.15,
-        target_delta_max: float = 0.26,
+        target_delta_max: float = 0.25,
         panic_regime: bool = False,
         reference_date: date | None = None,
         max_single_leg_spread: float = 0.85,
@@ -442,7 +442,7 @@ class AlpacaPaperClient:
                     exp_pool = monthly_exps if monthly_exps else list(by_exp.keys())
                     best_exp = min(
                         exp_pool,
-                        key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - today).days - 28),
+                        key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - today).days - 45),
                     )
                     dte = max(1, (datetime.strptime(best_exp, "%Y-%m-%d").date() - today).days)
                     exp_contracts = by_exp[best_exp]
